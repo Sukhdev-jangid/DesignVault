@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.build-cache/
+python_engine/.venv/
+python_engine/build/
+python_engine/dist/
+python_engine/*.egg-info/
+python_engine/.pytest_cache/
+resources/python-engine/
+__pycache__/
+*.pyc
+DesignVaultData/
+*.log

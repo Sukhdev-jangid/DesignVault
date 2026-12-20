@@ -1,0 +1,134 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --dv-canvas: #F5F7FA;
+  --dv-panel: #FFFFFF;
+  --dv-sidebar: #F0F3F8;
+  --dv-subtle: #EDF1F6;
+  --dv-hover: #E6ECF4;
+
+  --dv-ink-primary: #0F172A;
+  --dv-ink-secondary: #475569;
+  --dv-ink-muted: #64748B;
+
+  --dv-border: #DCE2EC;
+  --dv-border-strong: #CBD5E1;
+
+  --dv-accent: #1D4ED8;
+  --dv-accent-hover: #1E40AF;
+  --dv-accent-soft: #DBEAFE;
+  --dv-accent-ink: #1E3A8A;
+
+  --dv-success: #047857;
+  --dv-success-soft: #D1FAE5;
+  --dv-warning: #B45309;
+  --dv-warning-soft: #FEF3C7;
+  --dv-danger: #B91C1C;
+  --dv-danger-soft: #FEE2E2;
+}
+
+.dark {
+  --dv-canvas: #0B111B;
+  --dv-panel: #111827;
+  --dv-sidebar: #0E1522;
+  --dv-subtle: #1A2333;
+  --dv-hover: #222D40;
+
+  --dv-ink-primary: #F1F5F9;
+  --dv-ink-secondary: #CBD5E1;
+  --dv-ink-muted: #94A3B8;
+
+  --dv-border: #1F293B;
+  --dv-border-strong: #334155;
+
+  --dv-accent: #3B82F6;
+  --dv-accent-hover: #2563EB;
+  --dv-accent-soft: rgba(59, 130, 246, 0.16);
+  --dv-accent-ink: #93C5FD;
+
+  --dv-success: #34D399;
+  --dv-success-soft: rgba(16, 185, 129, 0.16);
+  --dv-warning: #FBBF24;
+  --dv-warning-soft: rgba(245, 158, 11, 0.16);
+  --dv-danger: #F87171;
+  --dv-danger-soft: rgba(239, 68, 68, 0.16);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+  background-color: var(--dv-canvas);
+  color: var(--dv-ink-primary);
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: var(--dv-accent-soft);
+  color: var(--dv-accent-ink);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp desktop focus ring */
+*:focus-visible {
+  outline: 2px solid var(--dv-accent);
+  outline-offset: 2px;
+}
+
+/* Subtle desktop scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--dv-border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--dv-ink-muted);
+}
+
+@keyframes dv-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.dv-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--dv-subtle) 25%,
+    var(--dv-hover) 50%,
+    var(--dv-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: dv-shimmer 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-skeleton {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
