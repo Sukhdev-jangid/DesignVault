@@ -11,12 +11,23 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { useApp } from '@/store/AppContext';
-import type { AlgorithmBreakdown, DesignItem } from '@/types/api';
+import type {
+  AlgorithmBreakdown,
+  DesignItem,
+  RelatedStyleBreakdown,
+} from '@/types/api';
 
 interface DesignPreviewModalProps {
   design: DesignItem | null;
   similarityScore?: number;
+  scoreLabel?: string;
   algorithmDetails?: AlgorithmBreakdown;
+  relatedDetails?: {
+    score: number;
+    tags: string[];
+    matchReason: string;
+    breakdown: RelatedStyleBreakdown;
+  };
   referenceImageUrl?: string;
   onClose: () => void;
   onToggleFavorite: (design: DesignItem) => void;
@@ -27,7 +38,9 @@ interface DesignPreviewModalProps {
 export const DesignPreviewModal: React.FC<DesignPreviewModalProps> = ({
   design,
   similarityScore,
+  scoreLabel,
   algorithmDetails,
+  relatedDetails,
   referenceImageUrl,
   onClose,
   onToggleFavorite,
@@ -120,8 +133,10 @@ export const DesignPreviewModal: React.FC<DesignPreviewModalProps> = ({
       headerActions={
         similarityScore !== undefined ? (
           <Badge tone={similarityScore >= 92 ? 'success' : 'accent'}>
-            {similarityScore.toFixed(1)}% Match
+            {similarityScore.toFixed(1)}% {scoreLabel ?? 'Match'}
           </Badge>
+        ) : relatedDetails ? (
+          <Badge tone="accent">{relatedDetails.score.toFixed(1)}% Style Match</Badge>
         ) : null
       }
     >
@@ -205,6 +220,45 @@ export const DesignPreviewModal: React.FC<DesignPreviewModalProps> = ({
                 </div>
                 <div className="text-[11px] text-ink-muted mt-0.5">
                   {algorithmDetails.polarities_tested}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Related Style Breakdown */}
+        {relatedDetails ? (
+          <div className="bg-surface-canvas border border-line rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-ink-primary">
+                Related Inner-Pattern & Style Analysis
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {relatedDetails.tags.map((tag) => (
+                  <Badge key={tag} tone="neutral">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+            <p className="text-xs text-ink-secondary">{relatedDetails.matchReason}</p>
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="bg-surface-panel border border-line rounded-lg p-2.5">
+                <div className="text-ink-muted">Inner Cutout Geometry</div>
+                <div className="text-sm font-semibold text-ink-primary tabular-nums mt-0.5">
+                  {relatedDetails.breakdown.inner_shape_score.toFixed(1)}%
+                </div>
+              </div>
+              <div className="bg-surface-panel border border-line rounded-lg p-2.5">
+                <div className="text-ink-muted">Pattern Angles & Scale</div>
+                <div className="text-sm font-semibold text-ink-primary tabular-nums mt-0.5">
+                  {relatedDetails.breakdown.orientation_score.toFixed(1)}%
+                </div>
+              </div>
+              <div className="bg-surface-panel border border-line rounded-lg p-2.5">
+                <div className="text-ink-muted">Symmetry & Layout</div>
+                <div className="text-sm font-semibold text-ink-primary tabular-nums mt-0.5">
+                  {relatedDetails.breakdown.symmetry_layout_score.toFixed(1)}%
                 </div>
               </div>
             </div>

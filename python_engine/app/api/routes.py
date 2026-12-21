@@ -26,6 +26,7 @@ from app.schemas.schemas import (
     PdfDocumentSchema,
     PdfPageSchema,
     QueueStatusSchema,
+    RelatedResultItemSchema,
     RetryQueueRequest,
     SearchByPathRequest,
     SearchHistorySchema,
@@ -33,7 +34,7 @@ from app.schemas.schemas import (
     SearchResultItemSchema,
     SegmentationSettingsSchema,
 )
-from app.services.feature_service import DesignFeatureBundle
+from app.services.feature_service import DesignFeatureBundle, FeatureService
 from app.services.indexing_service import IndexingService
 from app.services.matching_service import IndexedDesignRecord, MatchingService
 from app.services.storage_service import sanitize_filename
@@ -349,6 +350,9 @@ def _run_visual_search(
     ref_path: Path,
     threshold: float | None,
     max_results: int | None,
+    search_mode: str,
+    related_threshold: float | None,
+    max_related: int | None,
     orb_weight: float | None,
     template_weight: float | None,
     contour_weight: float | None,
@@ -361,6 +365,10 @@ def _run_visual_search(
         threshold if threshold is not None else settings.default_similarity_threshold
     )
     eff_max = max_results if max_results is not None else settings.max_search_results
+    eff_mode = search_mode if search_mode in ("both", "exact", "related") else "both"
+    eff_rel_threshold = related_threshold if related_threshold is not None else 65.0
+    eff_max_related = max_related if max_related is not None else 24
+
     match_cfg = settings.matching.model_copy()
     if orb_weight is not None:
         match_cfg.orb_weight = orb_weight
@@ -392,6 +400,17 @@ def _run_visual_search(
                     bundle = cached[1]
                 else:
                     bundle = DesignFeatureBundle.from_bytes(d.feature_data)
+                    # Upgrade legacy indexed rows missing inner-pattern style_vec lazily
+                    if not bundle.has_style_features and d.crop_image_path:
+                        crop_p = Path(d.crop_image_path)
+                        if crop_p.exists():
+                            crop_img = cv2.imread(str(crop_p), cv2.IMREAD_COLOR)
+                            if crop_img is not None:
+                                bundle = FeatureService.extract_features(
+                                    crop_img, orb_max_features=settings.matching.orb_max_features
+                                )
+                                d.feature_data = bundle.to_bytes()
+                                blob_sig = (len(d.feature_data), d.created_at)
                     cache[d.id] = (blob_sig, bundle)
                 candidates.append(IndexedDesignRecord(design_id=d.id, bundle=bundle))
                 meta_by_id[d.id] = IndexingService.to_design_schema(
@@ -405,12 +424,15 @@ def _run_visual_search(
                 cache.pop(stale_id, None)
 
     matcher = MatchingService()
-    matches, elapsed_ms = matcher.search(
+    matches, related_matches, query_summary, elapsed_ms = matcher.search_dual(
         query_bgr,
         candidates,
         match_cfg,
         threshold=eff_threshold,
         max_results=eff_max,
+        search_mode=eff_mode,
+        related_threshold=eff_rel_threshold,
+        max_related=eff_max_related,
     )
 
     result_items = [
@@ -421,6 +443,18 @@ def _run_visual_search(
         )
         for m in matches
         if m.design_id in meta_by_id
+    ]
+
+    related_items = [
+        RelatedResultItemSchema(
+            design=meta_by_id[r.design_id],
+            related_score=r.related_score,
+            style_tags=r.style_tags,
+            match_reason=r.match_reason,
+            style_breakdown=r.breakdown,
+        )
+        for r in related_matches
+        if r.design_id in meta_by_id
     ]
 
     with svcs.db.session_scope() as session:
@@ -437,10 +471,15 @@ def _run_visual_search(
         history_id=history_id,
         reference_image_path=str(ref_path),
         threshold=float(eff_threshold),
+        search_mode=eff_mode,
+        related_threshold=float(eff_rel_threshold),
         total_candidates_scanned=len(candidates),
         results_count=len(result_items),
+        related_count=len(related_items),
         elapsed_ms=elapsed_ms,
+        query_style_summary=query_summary,
         results=result_items,
+        related_results=related_items,
     )
 
 
@@ -450,6 +489,9 @@ async def search_by_upload(
     file: UploadFile = File(...),
     threshold: float | None = Form(default=None),
     max_results: int | None = Form(default=None),
+    search_mode: str = Form(default="both"),
+    related_threshold: float | None = Form(default=None),
+    max_related: int | None = Form(default=None),
     orb_weight: float | None = Form(default=None),
     template_weight: float | None = Form(default=None),
     contour_weight: float | None = Form(default=None),
@@ -474,6 +516,9 @@ async def search_by_upload(
         ref_path,
         threshold,
         max_results,
+        search_mode,
+        related_threshold,
+        max_related,
         orb_weight,
         template_weight,
         contour_weight,
@@ -505,6 +550,9 @@ def search_by_path(request: Request, payload: SearchByPathRequest) -> SearchResp
         ref_path,
         payload.threshold,
         payload.max_results,
+        payload.search_mode,
+        payload.related_threshold,
+        payload.max_related,
         payload.orb_weight,
         payload.template_weight,
         payload.contour_weight,

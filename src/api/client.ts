@@ -9,6 +9,7 @@ import type {
   PdfPage,
   QueueStatus,
   SearchHistoryEntry,
+  SearchMode,
   SearchResponse,
 } from '@/types/api';
 
@@ -188,6 +189,9 @@ export class DesignVaultApiClient {
     options?: {
       threshold?: number;
       max_results?: number;
+      search_mode?: SearchMode;
+      related_threshold?: number;
+      max_related?: number;
       orb_weight?: number;
       template_weight?: number;
       contour_weight?: number;
@@ -198,6 +202,11 @@ export class DesignVaultApiClient {
     form.append('file', file);
     if (options?.threshold !== undefined) form.append('threshold', String(options.threshold));
     if (options?.max_results !== undefined) form.append('max_results', String(options.max_results));
+    if (options?.search_mode !== undefined) form.append('search_mode', options.search_mode);
+    if (options?.related_threshold !== undefined)
+      form.append('related_threshold', String(options.related_threshold));
+    if (options?.max_related !== undefined)
+      form.append('max_related', String(options.max_related));
     if (options?.orb_weight !== undefined) form.append('orb_weight', String(options.orb_weight));
     if (options?.template_weight !== undefined)
       form.append('template_weight', String(options.template_weight));
@@ -217,6 +226,9 @@ export class DesignVaultApiClient {
     options?: {
       threshold?: number;
       max_results?: number;
+      search_mode?: SearchMode;
+      related_threshold?: number;
+      max_related?: number;
       orb_weight?: number;
       template_weight?: number;
       contour_weight?: number;

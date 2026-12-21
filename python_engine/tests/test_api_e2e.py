@@ -74,17 +74,24 @@ def test_full_api_workflow_import_search_manual_crop_and_backup(tmp_path: Path) 
         search_res = client.post(
             "/api/search/upload",
             files={"file": ("camera_query.jpg", jpg_bytes.tobytes(), "image/jpeg")},
-            data={"threshold": "90"},
+            data={"threshold": "90", "search_mode": "both", "related_threshold": "55"},
             headers=headers,
         )
         assert search_res.status_code == 200
         sdata = search_res.json()
+        assert sdata["search_mode"] == "both"
+        assert sdata["query_style_summary"] is not None
         assert sdata["results_count"] >= 1
+        assert sdata["related_count"] >= 1
         top_hit = sdata["results"][0]
         assert top_hit["design"]["id"] == target_design["id"]
         assert top_hit["design"]["pdf_filename"] == "floral_jali_vol1.pdf"
         assert top_hit["design"]["page_number"] == target_design["page_number"]
         assert 90.0 <= top_hit["similarity_score"] <= 100.0
+        # Exact match must not duplicate inside related_results
+        exact_ids = {r["design"]["id"] for r in sdata["results"]}
+        related_ids = {r["design"]["id"] for r in sdata["related_results"]}
+        assert exact_ids.isdisjoint(related_ids)
         assert "orb_score" in top_hit["algorithm_details"]
 
         # 6. Favorite toggle & history check

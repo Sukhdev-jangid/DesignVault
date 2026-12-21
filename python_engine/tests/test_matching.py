@@ -126,4 +126,107 @@ def test_feature_serialization_roundtrip() -> None:
     assert restored.tpl_gray.shape == (64, 64)
     assert restored.tpl_edge.shape == (64, 64)
     assert restored.struct_vec.shape == bundle.struct_vec.shape
+    assert restored.style_vec.shape == bundle.style_vec.shape
+    assert restored.style_traits.shape == bundle.style_traits.shape
     assert np.allclose(restored.hu_moments, bundle.hu_moments)
+
+
+def _draw_square_cnc_panel(rows: int, cols: int, frame: bool = True) -> np.ndarray:
+    img = np.full((280, 280, 3), 255, dtype=np.uint8)
+    if frame:
+        cv2.rectangle(img, (16, 16), (264, 264), (20, 20, 20), 6)
+    margin = 28
+    cw = (280 - 2 * margin) // cols
+    ch = (280 - 2 * margin) // rows
+    for r in range(rows):
+        for c in range(cols):
+            x1 = margin + c * cw + 6
+            y1 = margin + r * ch + 6
+            x2 = margin + (c + 1) * cw - 6
+            y2 = margin + (r + 1) * ch - 6
+            cv2.rectangle(img, (x1, y1), (x2, y2), (20, 20, 20), 4)
+    return img
+
+
+def _draw_rounded_cnc_panel(rows: int, cols: int, concentric: bool = False) -> np.ndarray:
+    img = np.full((280, 280, 3), 255, dtype=np.uint8)
+    if concentric:
+        cv2.circle(img, (140, 140), 120, (20, 20, 20), 5)
+        cv2.circle(img, (140, 140), 86, (20, 20, 20), 4)
+        cv2.circle(img, (140, 140), 52, (20, 20, 20), 4)
+        cv2.circle(img, (140, 140), 22, (20, 20, 20), -1)
+        return img
+    margin = 28
+    cw = (280 - 2 * margin) // cols
+    ch = (280 - 2 * margin) // rows
+    rad = max(10, min(cw, ch) // 2 - 6)
+    for r in range(rows):
+        for c in range(cols):
+            cx = margin + c * cw + cw // 2
+            cy = margin + r * ch + ch // 2
+            cv2.circle(img, (cx, cy), rad, (20, 20, 20), 4)
+    return img
+
+
+def test_related_suggestions_separate_square_and_rounded_patterns() -> None:
+    sq_a = _draw_square_cnc_panel(3, 3, frame=True)
+    sq_b = _draw_square_cnc_panel(4, 4, frame=True)
+    sq_c = _draw_square_cnc_panel(2, 5, frame=False)
+    rnd_a = _draw_rounded_cnc_panel(3, 3, concentric=False)
+    rnd_b = _draw_rounded_cnc_panel(4, 4, concentric=False)
+    rnd_c = _draw_rounded_cnc_panel(1, 1, concentric=True)
+
+    catalog_imgs = [
+        (1, sq_a),
+        (2, sq_b),
+        (3, sq_c),
+        (4, rnd_a),
+        (5, rnd_b),
+        (6, rnd_c),
+    ]
+    candidates = [
+        IndexedDesignRecord(design_id=did, bundle=FeatureService.extract_features(img))
+        for did, img in catalog_imgs
+    ]
+
+    matcher = MatchingService()
+    cfg = MatchingSettingsSchema()
+
+    # Query with Square CNC panel sq_a:
+    # Exact match -> #1 (sq_a); Related suggestions -> #2 (sq_b) & #3 (sq_c) beat rounded #4/#5/#6
+    exact_sq, rel_sq, summary_sq, _ms = matcher.search_dual(
+        sq_a,
+        candidates,
+        cfg,
+        threshold=90.0,
+        search_mode="both",
+        related_threshold=50.0,
+    )
+    assert len(exact_sq) == 1 and exact_sq[0].design_id == 1
+    assert "Square" in summary_sq.dominant_pattern
+    assert len(rel_sq) >= 2
+    top_related_ids_sq = [r.design_id for r in rel_sq[:2]]
+    assert set(top_related_ids_sq) == {2, 3}, f"Expected square designs {2, 3}, got {rel_sq}"
+
+    # Query with Rounded CNC panel rnd_a:
+    # Exact match -> #4 (rnd_a); Related suggestions -> #5 (rnd_b) / #6 (rnd_c) top the related list
+    exact_rnd, rel_rnd, summary_rnd, _ms = matcher.search_dual(
+        rnd_a,
+        candidates,
+        cfg,
+        threshold=90.0,
+        search_mode="both",
+        related_threshold=50.0,
+    )
+    assert len(exact_rnd) == 1 and exact_rnd[0].design_id == 4
+    assert "Rounded" in summary_rnd.dominant_pattern
+    assert len(rel_rnd) >= 2
+    assert rel_rnd[0].design_id in {5, 6}, f"Expected rounded suggestion first, got {rel_rnd}"
+
+    # Mode 'related' only skips exact match list cleanly
+    exact_only_none, rel_only, _s, _ms = matcher.search_dual(
+        sq_a, candidates, cfg, search_mode="related", related_threshold=50.0
+    )
+    assert exact_only_none == []
+    assert len(rel_only) >= 2
+

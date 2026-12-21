@@ -84,6 +84,33 @@ export interface AlgorithmBreakdown {
   polarities_tested: string;
 }
 
+export type SearchMode = 'both' | 'exact' | 'related';
+
+export interface StyleSummary {
+  dominant_pattern: string;
+  tags: string[];
+  square_ratio: number;
+  rounded_ratio: number;
+  diamond_ratio: number;
+  organic_ratio: number;
+  symmetry_score: number;
+  inner_cutouts_count: number;
+}
+
+export interface RelatedStyleBreakdown {
+  inner_shape_score: number;
+  orientation_score: number;
+  symmetry_layout_score: number;
+}
+
+export interface RelatedResultItem {
+  design: DesignItem;
+  related_score: number;
+  style_tags: string[];
+  match_reason: string;
+  style_breakdown: RelatedStyleBreakdown;
+}
+
 export interface SearchResultItem {
   design: DesignItem;
   similarity_score: number;
@@ -94,10 +121,15 @@ export interface SearchResponse {
   history_id: number;
   reference_image_path: string;
   threshold: number;
+  search_mode: SearchMode;
+  related_threshold: number;
   total_candidates_scanned: number;
   results_count: number;
+  related_count: number;
   elapsed_ms: number;
+  query_style_summary?: StyleSummary | null;
   results: SearchResultItem[];
+  related_results: RelatedResultItem[];
 }
 
 export interface SearchHistoryEntry {

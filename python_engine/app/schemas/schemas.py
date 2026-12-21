@@ -73,6 +73,31 @@ class AlgorithmBreakdownSchema(BaseModel):
     polarities_tested: str
 
 
+class StyleSummarySchema(BaseModel):
+    dominant_pattern: str
+    tags: list[str] = Field(default_factory=list)
+    square_ratio: float
+    rounded_ratio: float
+    diamond_ratio: float
+    organic_ratio: float
+    symmetry_score: float
+    inner_cutouts_count: int
+
+
+class RelatedStyleBreakdownSchema(BaseModel):
+    inner_shape_score: float
+    orientation_score: float
+    symmetry_layout_score: float
+
+
+class RelatedResultItemSchema(BaseModel):
+    design: DesignItemSchema
+    related_score: float
+    style_tags: list[str] = Field(default_factory=list)
+    match_reason: str
+    style_breakdown: RelatedStyleBreakdownSchema
+
+
 class SearchResultItemSchema(BaseModel):
     design: DesignItemSchema
     similarity_score: float
@@ -83,10 +108,15 @@ class SearchResponseSchema(BaseModel):
     history_id: int
     reference_image_path: str
     threshold: float
+    search_mode: str = "both"
+    related_threshold: float = 65.0
     total_candidates_scanned: int
     results_count: int
+    related_count: int = 0
     elapsed_ms: float
+    query_style_summary: StyleSummarySchema | None = None
     results: list[SearchResultItemSchema]
+    related_results: list[RelatedResultItemSchema] = Field(default_factory=list)
 
 
 class SearchHistorySchema(BaseModel):
@@ -171,6 +201,9 @@ class SearchByPathRequest(BaseModel):
     image_path: str
     threshold: float | None = None
     max_results: int | None = None
+    search_mode: str = "both"
+    related_threshold: float | None = None
+    max_related: int | None = None
     orb_weight: float | None = None
     template_weight: float | None = None
     contour_weight: float | None = None

@@ -8,7 +8,12 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from app.schemas.schemas import AlgorithmBreakdownSchema, MatchingSettingsSchema
+from app.schemas.schemas import (
+    AlgorithmBreakdownSchema,
+    MatchingSettingsSchema,
+    RelatedStyleBreakdownSchema,
+    StyleSummarySchema,
+)
 from app.services.feature_service import DesignFeatureBundle, FeatureService
 
 logger = logging.getLogger("designvault.matching")
@@ -25,6 +30,15 @@ class MatchCandidateResult:
     design_id: int
     similarity_score: float
     breakdown: AlgorithmBreakdownSchema
+
+
+@dataclass
+class RelatedCandidateResult:
+    design_id: int
+    related_score: float
+    style_tags: list[str]
+    match_reason: str
+    breakdown: RelatedStyleBreakdownSchema
 
 
 def _calibrate_orb_score(
@@ -362,3 +376,159 @@ class MatchingService:
         matches.sort(key=lambda m: m.similarity_score, reverse=True)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return matches[:max_results], round(elapsed_ms, 2)
+
+    @staticmethod
+    def _score_related_pair(
+        q: DesignFeatureBundle,
+        t: DesignFeatureBundle,
+    ) -> tuple[float, list[str], str, RelatedStyleBreakdownSchema]:
+        qt = q.style_traits
+        tt = t.style_traits
+
+        # 1. Inner cutout & sub-motif geometry (Square vs Rounded vs Diamond vs Organic)
+        q_shapes = qt[:4]
+        t_shapes = tt[:4]
+        q_norm = float(np.linalg.norm(q_shapes)) + 1e-6
+        t_norm = float(np.linalg.norm(t_shapes)) + 1e-6
+        shape_cos = float(np.dot(q_shapes, t_shapes) / (q_norm * t_norm))
+        shape_l1 = 1.0 - 0.5 * float(np.sum(np.abs(q_shapes - t_shapes)))
+        count_sim = 1.0 - min(1.0, abs(float(qt[8]) - float(tt[8])))
+        inner_raw = 0.55 * shape_cos + 0.30 * shape_l1 + 0.15 * count_sim
+
+        # Strong separation: if query has a clear dominant geometry (e.g., Square vs Rounded),
+        # reward matching that dominant geometry and penalize opposite geometry.
+        q_dom_idx = int(np.argmax(q_shapes))
+        t_dom_idx = int(np.argmax(t_shapes))
+        if q_shapes[q_dom_idx] >= 0.38:
+            if q_dom_idx == t_dom_idx:
+                inner_raw = min(1.0, inner_raw + 0.08)
+            elif t_shapes[q_dom_idx] < 0.22:
+                inner_raw *= 0.62
+
+        # 2. Layout-invariant orientation & cutout-scale vector (indices 4:20 of style_vec)
+        q_ori_scale = q.style_vec[4:20]
+        t_ori_scale = t.style_vec[4:20]
+        os_cos = float(
+            np.dot(q_ori_scale, t_ori_scale)
+            / ((float(np.linalg.norm(q_ori_scale)) + 1e-6) * (float(np.linalg.norm(t_ori_scale)) + 1e-6))
+        )
+        # Also allow 90-deg shifted orientation equivalence for 12-bin orientation slice (4:16)
+        q_ori12 = q.style_vec[4:16]
+        t_ori12_rot90 = np.roll(t.style_vec[4:16], 6)
+        ori_rot_cos = float(
+            np.dot(q_ori12, t_ori12_rot90)
+            / ((float(np.linalg.norm(q_ori12)) + 1e-6) * (float(np.linalg.norm(t_ori12_rot90)) + 1e-6))
+        )
+        ori_raw = max(os_cos, 0.94 * ori_rot_cos)
+
+        # 3. Symmetry, aspect ratio & coarse structural affinity
+        sym_sim = 1.0 - abs(float(qt[7]) - float(tt[7]))
+        ar_sim = min(q.aspect_ratio, t.aspect_ratio) / max(q.aspect_ratio, t.aspect_ratio, 1e-4)
+        struct_cos = max(0.0, float(np.dot(q.struct_vec, t.struct_vec)))
+        sym_layout_raw = 0.45 * sym_sim + 0.25 * ar_sim + 0.30 * struct_cos
+
+        combined = 0.50 * inner_raw + 0.32 * ori_raw + 0.18 * sym_layout_raw
+        # Calibrate smoothly into 0..100
+        related_score = round(float(np.clip((combined ** 0.85) * 100.0, 0.0, 100.0)), 2)
+
+        t_summary = FeatureService.summarize_style_traits(tt)
+        reason_parts: list[str] = []
+        if q_dom_idx == t_dom_idx or t_shapes[q_dom_idx] >= 0.30:
+            shape_names = [
+                "square/rectangular inner cutouts",
+                "rounded/circular inner motifs",
+                "diamond/diagonal lattice cuts",
+                "curved floral/organic motifs",
+            ]
+            reason_parts.append(f"Shares {shape_names[q_dom_idx]}")
+        if float(qt[4]) >= 0.50 and float(tt[4]) >= 0.45:
+            reason_parts.append("0°/90° grid alignment")
+        elif float(qt[5]) >= 0.40 and float(tt[5]) >= 0.35:
+            reason_parts.append("diagonal lattice angles")
+        if float(qt[7]) >= 0.70 and float(tt[7]) >= 0.65:
+            reason_parts.append("symmetrical panel layout")
+
+        match_reason = (
+            " · ".join(reason_parts)
+            if reason_parts
+            else f"Similar {t_summary.dominant_pattern.lower()} & texture"
+        )
+
+        breakdown = RelatedStyleBreakdownSchema(
+            inner_shape_score=round(float(np.clip(inner_raw * 100.0, 0.0, 100.0)), 1),
+            orientation_score=round(float(np.clip(ori_raw * 100.0, 0.0, 100.0)), 1),
+            symmetry_layout_score=round(float(np.clip(sym_layout_raw * 100.0, 0.0, 100.0)), 1),
+        )
+        return related_score, t_summary.tags, match_reason, breakdown
+
+    def search_dual(
+        self,
+        query_bgr: np.ndarray,
+        candidates: list[IndexedDesignRecord],
+        settings: MatchingSettingsSchema,
+        threshold: float = 90.0,
+        max_results: int = 40,
+        search_mode: str = "both",
+        related_threshold: float = 65.0,
+        max_related: int = 24,
+    ) -> tuple[
+        list[MatchCandidateResult],
+        list[RelatedCandidateResult],
+        StyleSummarySchema,
+        float,
+    ]:
+        t0 = time.perf_counter()
+        base_q_bundle = FeatureService.extract_features(
+            query_bgr, orb_max_features=settings.orb_max_features
+        )
+        query_summary = FeatureService.summarize_style_traits(base_q_bundle.style_traits)
+
+        if not candidates:
+            return [], [], query_summary, 0.0
+
+        exact_matches: list[MatchCandidateResult] = []
+        if search_mode in ("both", "exact"):
+            exact_matches, _ = self.search(
+                query_bgr,
+                candidates,
+                settings,
+                threshold=threshold,
+                max_results=max_results,
+            )
+
+        exact_ids = {m.design_id for m in exact_matches}
+        related_matches: list[RelatedCandidateResult] = []
+
+        if search_mode in ("both", "related"):
+            # Fast cosine prefilter on style_vec for very large catalogs
+            if len(candidates) > 500:
+                style_mat = np.vstack([c.bundle.style_vec for c in candidates])
+                sims = style_mat @ base_q_bundle.style_vec
+                top_n = min(len(candidates), max(250, max_related * 8))
+                top_idx = np.argpartition(sims, -top_n)[-top_n:]
+                pool = [candidates[int(i)] for i in top_idx]
+            else:
+                pool = candidates
+
+            for cand in pool:
+                if cand.design_id in exact_ids:
+                    continue
+                score, tags, reason, breakdown = self._score_related_pair(
+                    base_q_bundle, cand.bundle
+                )
+                if score >= related_threshold:
+                    related_matches.append(
+                        RelatedCandidateResult(
+                            design_id=cand.design_id,
+                            related_score=score,
+                            style_tags=tags,
+                            match_reason=reason,
+                            breakdown=breakdown,
+                        )
+                    )
+
+            related_matches.sort(key=lambda r: r.related_score, reverse=True)
+            related_matches = related_matches[:max_related]
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return exact_matches, related_matches, query_summary, elapsed_ms

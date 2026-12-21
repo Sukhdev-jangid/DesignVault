@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Heart,
   ImagePlus,
+  Layers,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -21,8 +22,19 @@ import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { CardGridSkeleton } from '@/components/ui/Skeleton';
 import { useApp } from '@/store/AppContext';
-import type { DesignItem, SearchResponse, SearchResultItem } from '@/types/api';
+import type {
+  DesignItem,
+  RelatedResultItem,
+  SearchMode,
+  SearchResponse,
+  SearchResultItem,
+} from '@/types/api';
 import { formatDurationMs } from '@/utils/format';
+
+type PreviewSelection =
+  | { kind: 'exact'; item: SearchResultItem }
+  | { kind: 'related'; item: RelatedResultItem }
+  | { kind: 'design'; design: DesignItem };
 
 export const ImageSearchView: React.FC = () => {
   const {
@@ -43,9 +55,11 @@ export const ImageSearchView: React.FC = () => {
   const [queryFile, setQueryFile] = useState<File | null>(null);
   const [queryPath, setQueryPath] = useState<string | null>(null);
 
+  const [searchMode, setSearchMode] = useState<SearchMode>('both');
   const [threshold, setThreshold] = useState<number>(
     settings?.default_similarity_threshold ?? 90,
   );
+  const [relatedThreshold, setRelatedThreshold] = useState<number>(65);
   const [maxResults, setMaxResults] = useState<number>(
     settings?.max_search_results ?? 40,
   );
@@ -63,9 +77,8 @@ export const ImageSearchView: React.FC = () => {
 
   const [searching, setSearching] = useState(false);
   const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
-  const [previewItem, setPreviewItem] = useState<SearchResultItem | null>(null);
+  const [previewSelection, setPreviewSelection] = useState<PreviewSelection | null>(null);
 
-  // Sync defaults when settings arrive
   useEffect(() => {
     if (!settings) return;
     setThreshold(settings.default_similarity_threshold);
@@ -76,19 +89,39 @@ export const ImageSearchView: React.FC = () => {
     setStructuralWeight(settings.matching.structural_weight);
   }, [settings]);
 
+  const buildSearchOptions = useCallback(
+    (overrides?: { threshold?: number; searchMode?: SearchMode; relatedThreshold?: number }) => ({
+      threshold: overrides?.threshold ?? threshold,
+      max_results: maxResults,
+      search_mode: overrides?.searchMode ?? searchMode,
+      related_threshold: overrides?.relatedThreshold ?? relatedThreshold,
+      max_related: 24,
+      orb_weight: orbWeight,
+      template_weight: templateWeight,
+      contour_weight: contourWeight,
+      structural_weight: structuralWeight,
+    }),
+    [
+      threshold,
+      maxResults,
+      searchMode,
+      relatedThreshold,
+      orbWeight,
+      templateWeight,
+      contourWeight,
+      structuralWeight,
+    ],
+  );
+
   const executeSearchWithFile = useCallback(
-    async (file: File, effThreshold?: number) => {
+    async (
+      file: File,
+      overrides?: { threshold?: number; searchMode?: SearchMode; relatedThreshold?: number },
+    ) => {
       if (!api) return;
       setSearching(true);
       try {
-        const res = await api.searchByUpload(file, {
-          threshold: effThreshold ?? threshold,
-          max_results: maxResults,
-          orb_weight: orbWeight,
-          template_weight: templateWeight,
-          contour_weight: contourWeight,
-          structural_weight: structuralWeight,
-        });
+        const res = await api.searchByUpload(file, buildSearchOptions(overrides));
         setSearchResponse(res);
         setQueryPreviewUrl(api.getAssetUrl(res.reference_image_path));
         setQueryPath(res.reference_image_path);
@@ -102,31 +135,18 @@ export const ImageSearchView: React.FC = () => {
         setSearching(false);
       }
     },
-    [
-      api,
-      threshold,
-      maxResults,
-      orbWeight,
-      templateWeight,
-      contourWeight,
-      structuralWeight,
-      pushToast,
-    ],
+    [api, buildSearchOptions, pushToast],
   );
 
   const executeSearchWithPath = useCallback(
-    async (imgPath: string, effThreshold?: number) => {
+    async (
+      imgPath: string,
+      overrides?: { threshold?: number; searchMode?: SearchMode; relatedThreshold?: number },
+    ) => {
       if (!api) return;
       setSearching(true);
       try {
-        const res = await api.searchByPath(imgPath, {
-          threshold: effThreshold ?? threshold,
-          max_results: maxResults,
-          orb_weight: orbWeight,
-          template_weight: templateWeight,
-          contour_weight: contourWeight,
-          structural_weight: structuralWeight,
-        });
+        const res = await api.searchByPath(imgPath, buildSearchOptions(overrides));
         setSearchResponse(res);
         setQueryPreviewUrl(api.getAssetUrl(res.reference_image_path));
         setQueryPath(res.reference_image_path);
@@ -141,27 +161,22 @@ export const ImageSearchView: React.FC = () => {
         setSearching(false);
       }
     },
-    [
-      api,
-      threshold,
-      maxResults,
-      orbWeight,
-      templateWeight,
-      contourWeight,
-      structuralWeight,
-      pushToast,
-    ],
+    [api, buildSearchOptions, pushToast],
   );
 
-  // Triggered when coming from Dashboard / Search History "Re-run"
   useEffect(() => {
     if (!pendingSearchImagePath || !api) return;
     const p = pendingSearchImagePath;
     setPendingSearchImagePath(null);
     void executeSearchWithPath(p);
-  }, [pendingSearchImagePath, searchTriggerCounter, api, setPendingSearchImagePath, executeSearchWithPath]);
+  }, [
+    pendingSearchImagePath,
+    searchTriggerCounter,
+    api,
+    setPendingSearchImagePath,
+    executeSearchWithPath,
+  ]);
 
-  // Clipboard image paste support (Ctrl+V)
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -210,28 +225,25 @@ export const ImageSearchView: React.FC = () => {
     setDragActive(false);
 
     const file = e.dataTransfer.files?.[0];
-    if (file) {
-      handleSelectedFile(file);
-    }
+    if (file) handleSelectedFile(file);
   };
 
   const handleBrowseNative = async () => {
     if (window.designVault) {
       const chosenPath = await window.designVault.selectImage();
-      if (chosenPath) {
-        void executeSearchWithPath(chosenPath);
-      }
+      if (chosenPath) void executeSearchWithPath(chosenPath);
     } else {
       fileInputRef.current?.click();
     }
   };
 
-  const handleRerunCurrent = () => {
-    if (queryPath) {
-      void executeSearchWithPath(queryPath);
-    } else if (queryFile) {
-      void executeSearchWithFile(queryFile);
-    }
+  const rerunCurrent = (overrides?: {
+    threshold?: number;
+    searchMode?: SearchMode;
+    relatedThreshold?: number;
+  }) => {
+    if (queryPath) void executeSearchWithPath(queryPath, overrides);
+    else if (queryFile) void executeSearchWithFile(queryFile, overrides);
   };
 
   const handleToggleFavorite = async (design: DesignItem) => {
@@ -248,14 +260,40 @@ export const ImageSearchView: React.FC = () => {
                   ? { ...r, design: { ...r.design, is_favorite: next } }
                   : r,
               ),
+              related_results: prev.related_results.map((r) =>
+                r.design.id === design.id
+                  ? { ...r, design: { ...r.design, is_favorite: next } }
+                  : r,
+              ),
             }
           : null,
       );
-      if (previewItem && previewItem.design.id === design.id) {
-        setPreviewItem({
-          ...previewItem,
-          design: { ...previewItem.design, is_favorite: next },
-        });
+      if (previewSelection) {
+        if (previewSelection.kind === 'exact' && previewSelection.item.design.id === design.id) {
+          setPreviewSelection({
+            kind: 'exact',
+            item: {
+              ...previewSelection.item,
+              design: { ...previewSelection.item.design, is_favorite: next },
+            },
+          });
+        } else if (
+          previewSelection.kind === 'related' &&
+          previewSelection.item.design.id === design.id
+        ) {
+          setPreviewSelection({
+            kind: 'related',
+            item: {
+              ...previewSelection.item,
+              design: { ...previewSelection.item.design, is_favorite: next },
+            },
+          });
+        } else if (previewSelection.kind === 'design' && previewSelection.design.id === design.id) {
+          setPreviewSelection({
+            kind: 'design',
+            design: { ...previewSelection.design, is_favorite: next },
+          });
+        }
       }
     } catch (err) {
       pushToast({
@@ -290,24 +328,118 @@ export const ImageSearchView: React.FC = () => {
     }
   };
 
-  const handleOpenInPdf = (item: SearchResultItem) => {
-    setPreviewItem(null);
+  const handleOpenDesignInPdf = (design: DesignItem, matches?: SearchResultItem[]) => {
+    setPreviewSelection(null);
     openPdfViewer({
-      pdfId: item.design.pdf_id,
-      pdfFilename: item.design.pdf_filename,
-      storedPdfPath: item.design.stored_pdf_path,
-      originalPdfPath: item.design.original_pdf_path,
-      pageNumber: item.design.page_number,
-      highlightDesignId: item.design.id,
-      highlightBox: item.design.bounding_box,
-      searchMatches: searchResponse?.results ?? [],
+      pdfId: design.pdf_id,
+      pdfFilename: design.pdf_filename,
+      storedPdfPath: design.stored_pdf_path,
+      originalPdfPath: design.original_pdf_path,
+      pageNumber: design.page_number,
+      highlightDesignId: design.id,
+      highlightBox: design.bounding_box,
+      searchMatches: matches ?? searchResponse?.results ?? [],
     });
   };
+
+  const renderCardActions = (design: DesignItem, onInspect: () => void, matches?: SearchResultItem[]) => (
+    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-line">
+      <Button
+        variant="primary"
+        size="sm"
+        icon={<FileText className="w-3.5 h-3.5" />}
+        onClick={() => handleOpenDesignInPdf(design, matches)}
+      >
+        Open Page {design.page_number}
+      </Button>
+
+      <div className="flex items-center gap-1">
+        <Button variant="secondary" size="sm" onClick={onInspect}>
+          Inspect
+        </Button>
+        <button
+          type="button"
+          onClick={() => void handleToggleFavorite(design)}
+          className="p-1.5 rounded-md text-ink-muted hover:text-red-500 hover:bg-surface-hover transition-colors"
+          title={design.is_favorite ? 'Remove favorite' : 'Save favorite'}
+        >
+          <Heart
+            className={`w-4 h-4 ${design.is_favorite ? 'fill-red-500 text-red-500' : ''}`}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleExportCrop(design)}
+          className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
+          title="Export crop"
+        >
+          <Download className="w-4 h-4" />
+        </button>
+        {window.designVault ? (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                void window.designVault?.openPdfExternally(
+                  design.stored_pdf_path || design.original_pdf_path,
+                )
+              }
+              className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
+              title="Open PDF in external reader"
+            >
+              <ExternalLink className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.designVault?.openInFolder(design.original_pdf_path)}
+              className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
+              title="Show containing PDF in folder"
+            >
+              <FolderOpen className="w-4 h-4" />
+            </button>
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  const previewModalProps = (() => {
+    if (!previewSelection) return null;
+    if (previewSelection.kind === 'exact') {
+      return {
+        design: previewSelection.item.design,
+        similarityScore: previewSelection.item.similarity_score,
+        scoreLabel: 'Exact Match',
+        algorithmDetails: previewSelection.item.algorithm_details,
+      };
+    }
+    if (previewSelection.kind === 'related') {
+      return {
+        design: previewSelection.item.design,
+        relatedDetails: {
+          score: previewSelection.item.related_score,
+          tags: previewSelection.item.style_tags,
+          matchReason: previewSelection.item.match_reason,
+          breakdown: previewSelection.item.style_breakdown,
+        },
+      };
+    }
+    return { design: previewSelection.design };
+  })();
+
+  const modeOptions: Array<{ id: SearchMode; label: string }> = [
+    { id: 'both', label: 'Exact + Related' },
+    { id: 'exact', label: 'Exact Match Only' },
+    { id: 'related', label: 'Related Suggestions Only' },
+  ];
+
+  const showExactSection = searchMode === 'both' || searchMode === 'exact';
+  const showRelatedSection = searchMode === 'both' || searchMode === 'related';
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left/Top: Reference Image Dropzone */}
+        {/* Left: Reference Image Dropzone */}
         <Card className="lg:col-span-7 flex flex-col justify-between gap-4">
           <div
             onDragOver={(e) => {
@@ -384,7 +516,7 @@ export const ImageSearchView: React.FC = () => {
                     size="sm"
                     icon={<Search className="w-3.5 h-3.5" />}
                     loading={searching}
-                    onClick={handleRerunCurrent}
+                    onClick={() => rerunCurrent()}
                   >
                     Re-run Search
                   </Button>
@@ -392,38 +524,106 @@ export const ImageSearchView: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Detected inner pattern summary for uploaded reference */}
+          {searchResponse?.query_style_summary ? (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+              <span className="font-medium text-ink-secondary">
+                Detected Reference Style:
+              </span>
+              {searchResponse.query_style_summary.tags.map((tag) => (
+                <Badge key={tag} tone="accent">
+                  {tag}
+                </Badge>
+              ))}
+              <span className="text-ink-muted tabular-nums">
+                ({searchResponse.query_style_summary.inner_cutouts_count} inner cutouts ·{' '}
+                {Math.round(searchResponse.query_style_summary.square_ratio * 100)}% square,{' '}
+                {Math.round(searchResponse.query_style_summary.rounded_ratio * 100)}% rounded)
+              </span>
+            </div>
+          ) : null}
         </Card>
 
-        {/* Right: Similarity Threshold & Algorithm Parameters */}
-        <Card className="lg:col-span-5 space-y-4">
+        {/* Right: Dual Search Mode & Threshold Parameters */}
+        <Card className="lg:col-span-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
               <SlidersHorizontal className="w-4 h-4 text-accent" />
-              <span>Matching Parameters</span>
+              <span>Search Mode & Parameters</span>
             </div>
-            <Badge tone="accent">{threshold.toFixed(0)}% Min</Badge>
+            <Badge tone="accent">
+              {searchMode === 'related'
+                ? `${relatedThreshold.toFixed(0)}% Style`
+                : `${threshold.toFixed(0)}% Exact`}
+            </Badge>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-ink-secondary">
-              <span>Minimum Similarity Threshold</span>
-              <span className="tabular-nums font-medium text-ink-primary">
-                {threshold.toFixed(0)}% (Default 90%)
-              </span>
-            </div>
-            <input
-              type="range"
-              min={10}
-              max={98}
-              step={1}
-              value={threshold}
-              onChange={(e) => setThreshold(Number(e.target.value))}
-              className="w-full accent-accent"
-            />
+          {/* Search Mode Segmented Selector */}
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-surface-canvas border border-line">
+            {modeOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setSearchMode(opt.id);
+                  if (queryPath || queryFile) {
+                    rerunCurrent({ searchMode: opt.id });
+                  }
+                }}
+                className={`px-2 py-1.5 rounded-md text-xs font-medium transition-colors truncate ${
+                  searchMode === opt.id
+                    ? 'bg-accent text-white shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary hover:bg-surface-hover'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
+
+          {showExactSection ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-ink-secondary">
+                <span>Exact Match Threshold</span>
+                <span className="tabular-nums font-medium text-ink-primary">
+                  {threshold.toFixed(0)}% (Default 90%)
+                </span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={98}
+                step={1}
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                className="w-full accent-accent"
+              />
+            </div>
+          ) : null}
+
+          {showRelatedSection ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-ink-secondary">
+                <span>Related Pattern Threshold</span>
+                <span className="tabular-nums font-medium text-ink-primary">
+                  {relatedThreshold.toFixed(0)}% (Square / Rounded / Style)
+                </span>
+              </div>
+              <input
+                type="range"
+                min={35}
+                max={90}
+                step={1}
+                value={relatedThreshold}
+                onChange={(e) => setRelatedThreshold(Number(e.target.value))}
+                className="w-full accent-accent"
+              />
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-between gap-3">
-            <label className="text-xs text-ink-secondary">Max Results</label>
+            <label className="text-xs text-ink-secondary">Max Exact Results</label>
             <select
               value={maxResults}
               onChange={(e) => setMaxResults(Number(e.target.value))}
@@ -436,7 +636,7 @@ export const ImageSearchView: React.FC = () => {
             </select>
           </div>
 
-          <div className="border-t border-line pt-2.5">
+          <div className="border-t border-line pt-2">
             <button
               type="button"
               onClick={() => setShowAlgoWeights((s) => !s)}
@@ -518,224 +718,288 @@ export const ImageSearchView: React.FC = () => {
         </Card>
       </div>
 
-      {/* Results Header */}
+      {/* Results Header Summary */}
       {searchResponse ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <h3 className="text-sm font-semibold text-ink-primary">
-              Ranked Matching Results ({searchResponse.results_count})
-            </h3>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {showExactSection ? (
+              <Badge tone="success">
+                Exact Matches: {searchResponse.results_count}
+              </Badge>
+            ) : null}
+            {showRelatedSection ? (
+              <Badge tone="accent">
+                Related Suggestions: {searchResponse.related_count}
+              </Badge>
+            ) : null}
             <Badge tone="neutral">
               {searchResponse.total_candidates_scanned} designs scanned in{' '}
               {formatDurationMs(searchResponse.elapsed_ms)}
             </Badge>
           </div>
-          {searchResponse.results_count === 0 && threshold > 75 ? (
+          {showExactSection && searchResponse.results_count === 0 && threshold > 75 ? (
             <Button
               variant="secondary"
               size="sm"
               onClick={() => {
                 setThreshold(75);
-                if (queryPath) void executeSearchWithPath(queryPath, 75);
-                else if (queryFile) void executeSearchWithFile(queryFile, 75);
+                rerunCurrent({ threshold: 75 });
               }}
             >
-              Try Lowering Threshold to 75%
+              Lower Exact Threshold to 75%
             </Button>
           ) : null}
         </div>
       ) : null}
 
-      {/* Results Content */}
+      {/* Main Results Body */}
       {searching ? (
         <CardGridSkeleton count={8} />
       ) : !searchResponse ? (
         <EmptyState
           icon={<Search className="w-5 h-5" />}
           title="Ready for Offline Visual Search"
-          description="Upload, drag-drop, or paste a reference design photograph or screenshot above. DesignVault matches ORB features, normalized templates, contours, and structural gradients locally."
+          description="Upload, drag-drop, or paste a reference design image above. Choose Exact + Related to find exact catalog matches alongside related square, rounded, or similar inner-pattern suggestions."
         />
-      ) : searchResponse.results.length === 0 ? (
+      ) : searchResponse.total_candidates_scanned === 0 ? (
         <EmptyState
           icon={<Sparkles className="w-5 h-5" />}
-          title={`No designs matched above ${searchResponse.threshold.toFixed(0)}%`}
-          description={
-            searchResponse.total_candidates_scanned === 0
-              ? 'Your library has no indexed designs yet. Import a PDF catalog first.'
-              : 'Lower the similarity threshold slider or adjust algorithm weights if searching a heavily skewed or cropped photograph.'
-          }
+          title="Your catalog library is empty"
+          description="Import and index a PDF catalog first so DesignVault can search exact and related designs."
           action={
-            searchResponse.total_candidates_scanned === 0 ? (
-              <Button variant="primary" size="sm" onClick={() => setActiveView('library')}>
-                Import PDF Catalogs
-              </Button>
-            ) : undefined
+            <Button variant="primary" size="sm" onClick={() => setActiveView('library')}>
+              Import PDF Catalogs
+            </Button>
           }
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {searchResponse.results.map((item, idx) => {
-            const { design, similarity_score, algorithm_details } = item;
-            return (
-              <Card
-                key={design.id}
-                padding="md"
-                className="flex flex-col justify-between gap-3.5 hover:border-line-strong transition-colors"
-              >
-                <div className="flex gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewItem(item)}
-                    className="w-28 h-28 rounded-lg bg-white border border-line flex items-center justify-center p-1.5 shrink-0 cursor-pointer hover:border-accent transition-colors"
-                    title="Click for large comparison preview"
-                  >
-                    {api ? (
-                      <img
-                        src={api.getAssetUrl(design.thumbnail_path, design.created_at)}
-                        alt={`Match #${idx + 1}`}
-                        className="max-w-full max-h-full object-contain"
-                      />
-                    ) : null}
-                  </button>
+        <div className="space-y-8">
+          {/* SECTION 1: EXACT MATCHES */}
+          {showExactSection ? (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-2">
+                  <span>Exact Matching Designs ({searchResponse.results_count})</span>
+                  <Badge tone="neutral">≥ {searchResponse.threshold.toFixed(0)}%</Badge>
+                </h3>
+              </div>
 
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-ink-muted tabular-nums">
-                        Rank #{idx + 1}
-                      </span>
-                      <Badge tone={similarity_score >= 92 ? 'success' : 'accent'}>
-                        {similarity_score.toFixed(1)}%
-                      </Badge>
-                    </div>
+              {searchResponse.results.length === 0 ? (
+                <Card className="text-xs text-ink-secondary py-5 text-center">
+                  No exact design matched ≥ {searchResponse.threshold.toFixed(0)}%.
+                  {searchResponse.related_count > 0
+                    ? ' Review the Related & Similar Pattern Suggestions below or lower the exact threshold.'
+                    : ' Try lowering the exact threshold slider.'}
+                </Card>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {searchResponse.results.map((item, idx) => {
+                    const { design, similarity_score, algorithm_details } = item;
+                    return (
+                      <Card
+                        key={design.id}
+                        padding="md"
+                        className="flex flex-col justify-between gap-3.5 hover:border-line-strong transition-colors"
+                      >
+                        <div className="flex gap-3.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSelection({ kind: 'exact', item })}
+                            className="w-28 h-28 rounded-lg bg-white border border-line flex items-center justify-center p-1.5 shrink-0 cursor-pointer hover:border-accent transition-colors"
+                            title="Click for large comparison preview"
+                          >
+                            {api ? (
+                              <img
+                                src={api.getAssetUrl(design.thumbnail_path, design.created_at)}
+                                alt={`Match #${idx + 1}`}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            ) : null}
+                          </button>
 
-                    <div
-                      className="text-sm font-semibold text-ink-primary truncate"
-                      title={design.pdf_filename}
-                    >
-                      {design.pdf_filename}
-                    </div>
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-ink-muted tabular-nums">
+                                Exact #{idx + 1}
+                              </span>
+                              <Badge tone={similarity_score >= 92 ? 'success' : 'accent'}>
+                                {similarity_score.toFixed(1)}%
+                              </Badge>
+                            </div>
 
-                    <div className="text-xs text-ink-secondary tabular-nums">
-                      Page {design.page_number} · Design #{design.design_number}
-                    </div>
+                            <div
+                              className="text-sm font-semibold text-ink-primary truncate"
+                              title={design.pdf_filename}
+                            >
+                              {design.pdf_filename}
+                            </div>
 
-                    <div
-                      className="text-[11px] text-ink-muted truncate"
-                      title={design.original_pdf_path}
-                    >
-                      {design.original_pdf_path}
-                    </div>
+                            <div className="text-xs text-ink-secondary tabular-nums">
+                              Page {design.page_number} · Design #{design.design_number}
+                            </div>
 
-                    {/* Compact algorithm details pills */}
-                    <div className="flex flex-wrap gap-1 pt-1 text-[10px] text-ink-muted tabular-nums">
-                      <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
-                        ORB {algorithm_details.orb_score.toFixed(0)}% (
-                        {algorithm_details.orb_good_matches})
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
-                        TPL {algorithm_details.template_score.toFixed(0)}%
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
-                        SHP {algorithm_details.contour_score.toFixed(0)}%
-                      </span>
-                    </div>
-                  </div>
+                            <div
+                              className="text-[11px] text-ink-muted truncate"
+                              title={design.original_pdf_path}
+                            >
+                              {design.original_pdf_path}
+                            </div>
+
+                            <div className="flex flex-wrap gap-1 pt-1 text-[10px] text-ink-muted tabular-nums">
+                              <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
+                                ORB {algorithm_details.orb_score.toFixed(0)}% (
+                                {algorithm_details.orb_good_matches})
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
+                                TPL {algorithm_details.template_score.toFixed(0)}%
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-surface-subtle">
+                                SHP {algorithm_details.contour_score.toFixed(0)}%
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {renderCardActions(
+                          design,
+                          () => setPreviewSelection({ kind: 'exact', item }),
+                          searchResponse.results,
+                        )}
+                      </Card>
+                    );
+                  })}
                 </div>
+              )}
+            </section>
+          ) : null}
 
-                {/* Result action toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-line">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<FileText className="w-3.5 h-3.5" />}
-                    onClick={() => handleOpenInPdf(item)}
-                  >
-                    Open Page {design.page_number}
-                  </Button>
+          {/* SECTION 2: RELATED & SIMILAR STYLE SUGGESTIONS */}
+          {showRelatedSection ? (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-accent" />
+                  <span>
+                    Related & Similar Pattern Suggestions ({searchResponse.related_count})
+                  </span>
+                  <Badge tone="accent">
+                    Inner Pattern & Style ≥ {searchResponse.related_threshold.toFixed(0)}%
+                  </Badge>
+                </h3>
+                <span className="text-xs text-ink-muted">
+                  Grouped by inner cutout geometry (square vs rounded vs diamond), line angles,
+                  and motif layout
+                </span>
+              </div>
 
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setPreviewItem(item)}
-                    >
-                      Inspect
-                    </Button>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleFavorite(design)}
-                      className="p-1.5 rounded-md text-ink-muted hover:text-red-500 hover:bg-surface-hover transition-colors"
-                      title={design.is_favorite ? 'Remove favorite' : 'Save favorite'}
-                    >
-                      <Heart
-                        className={`w-4 h-4 ${
-                          design.is_favorite ? 'fill-red-500 text-red-500' : ''
-                        }`}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleExportCrop(design)}
-                      className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
-                      title="Export crop"
-                    >
-                      <Download className="w-4 h-4" />
-                    </button>
-                    {window.designVault ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void window.designVault?.openPdfExternally(
-                              design.stored_pdf_path || design.original_pdf_path,
-                            )
-                          }
-                          className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
-                          title="Open PDF in external reader"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void window.designVault?.openInFolder(design.original_pdf_path)
-                          }
-                          className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors"
-                          title="Show containing PDF in folder"
-                        >
-                          <FolderOpen className="w-4 h-4" />
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
+              {searchResponse.related_results.length === 0 ? (
+                <Card className="text-xs text-ink-secondary py-5 text-center">
+                  No additional related designs matched ≥{' '}
+                  {searchResponse.related_threshold.toFixed(0)}%. Lower the Related Pattern
+                  Threshold slider to broaden style suggestions.
+                </Card>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {searchResponse.related_results.map((rel, idx) => {
+                    const { design, related_score, style_tags, match_reason } = rel;
+                    return (
+                      <Card
+                        key={design.id}
+                        padding="md"
+                        className="flex flex-col justify-between gap-3.5 hover:border-line-strong transition-colors"
+                      >
+                        <div className="flex gap-3.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSelection({ kind: 'related', item: rel })
+                            }
+                            className="w-28 h-28 rounded-lg bg-white border border-line flex items-center justify-center p-1.5 shrink-0 cursor-pointer hover:border-accent transition-colors"
+                            title="Click to inspect style similarity"
+                          >
+                            {api ? (
+                              <img
+                                src={api.getAssetUrl(design.thumbnail_path, design.created_at)}
+                                alt={`Related #${idx + 1}`}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            ) : null}
+                          </button>
+
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-ink-muted tabular-nums">
+                                Related #{idx + 1}
+                              </span>
+                              <Badge tone="accent">{related_score.toFixed(1)}% Style</Badge>
+                            </div>
+
+                            <div
+                              className="text-sm font-semibold text-ink-primary truncate"
+                              title={design.pdf_filename}
+                            >
+                              {design.pdf_filename}
+                            </div>
+
+                            <div className="text-xs text-ink-secondary tabular-nums">
+                              Page {design.page_number} · Design #{design.design_number}
+                            </div>
+
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {style_tags.slice(0, 2).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-ink text-[10px] font-medium"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+
+                            <div className="text-[11px] text-ink-muted line-clamp-2">
+                              {match_reason}
+                            </div>
+                          </div>
+                        </div>
+
+                        {renderCardActions(design, () =>
+                          setPreviewSelection({ kind: 'related', item: rel }),
+                        )}
+                      </Card>
+                    );
+                  })}
                 </div>
-              </Card>
-            );
-          })}
+              )}
+            </section>
+          ) : null}
         </div>
       )}
 
-      {/* Large Preview & Side-by-Side Comparison Modal */}
       <DesignPreviewModal
-        design={previewItem?.design ?? null}
-        similarityScore={previewItem?.similarity_score}
-        algorithmDetails={previewItem?.algorithm_details}
+        design={previewModalProps?.design ?? null}
+        similarityScore={previewModalProps?.similarityScore}
+        scoreLabel={previewModalProps?.scoreLabel}
+        algorithmDetails={previewModalProps?.algorithmDetails}
+        relatedDetails={previewModalProps?.relatedDetails}
         referenceImageUrl={queryPreviewUrl ?? undefined}
-        onClose={() => setPreviewItem(null)}
+        onClose={() => setPreviewSelection(null)}
         onToggleFavorite={(d) => void handleToggleFavorite(d)}
-        onOpenInPdf={() => {
-          if (previewItem) handleOpenInPdf(previewItem);
+        onOpenInPdf={(d) => {
+          const isExact = previewSelection?.kind === 'exact';
+          handleOpenDesignInPdf(d, isExact ? searchResponse?.results : undefined);
         }}
         onSelectDesign={(d) => {
-          setPreviewItem({
-            design: d,
-            similarity_score:
-              searchResponse?.results.find((r) => r.design.id === d.id)?.similarity_score ??
-              0,
-            algorithm_details:
-              searchResponse?.results.find((r) => r.design.id === d.id)?.algorithm_details ??
-              previewItem!.algorithm_details,
-          });
+          const exactMatch = searchResponse?.results.find((r) => r.design.id === d.id);
+          if (exactMatch) {
+            setPreviewSelection({ kind: 'exact', item: exactMatch });
+            return;
+          }
+          const relMatch = searchResponse?.related_results.find((r) => r.design.id === d.id);
+          if (relMatch) {
+            setPreviewSelection({ kind: 'related', item: relMatch });
+            return;
+          }
+          setPreviewSelection({ kind: 'design', design: d });
         }}
       />
     </div>

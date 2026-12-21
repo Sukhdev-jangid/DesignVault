@@ -322,9 +322,21 @@ class ProcessingQueueService:
                 with self._lock:
                     if pdf_id in self._queued_pdf_ids:
                         self._queued_pdf_ids.remove(pdf_id)
+                    self._current_job = QueueJobInfoSchema(
+                        pdf_id=pdf_id,
+                        filename=f"PDF #{pdf_id}",
+                        status="processing",
+                        total_pages=0,
+                        processed_pages=0,
+                        failed_pages=0,
+                        extracted_designs=0,
+                        progress_percent=0.0,
+                    )
                 self._process_pdf_job(pdf_id, specific_pages)
             except Exception:
                 logger.exception("Unhandled error in processing queue for pdf_id=%s", pdf_id)
+                with self._lock:
+                    self._current_job = None
             finally:
                 self._job_queue.task_done()
 
@@ -332,6 +344,8 @@ class ProcessingQueueService:
         with self.db.session_scope() as session:
             doc = session.get(PdfDocument, pdf_id)
             if not doc:
+                with self._lock:
+                    self._current_job = None
                 return
             stored_path = Path(doc.stored_path)
             filename = doc.filename
