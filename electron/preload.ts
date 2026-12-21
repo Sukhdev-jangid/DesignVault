@@ -34,6 +34,8 @@ const api = {
     ipcRenderer.invoke('dv:select-backup-destination', defaultFilename),
   selectRestoreFile: (): Promise<string | null> =>
     ipcRenderer.invoke('dv:select-restore-file'),
+  selectClientExportDestination: (defaultFilename?: string): Promise<string | null> =>
+    ipcRenderer.invoke('dv:select-client-export-destination', defaultFilename),
   exportFile: (sourcePath: string, suggestedFilename: string): Promise<ExportFileResponse> =>
     ipcRenderer.invoke('dv:export-file', sourcePath, suggestedFilename),
   openInFolder: (targetPath: string): Promise<boolean> =>

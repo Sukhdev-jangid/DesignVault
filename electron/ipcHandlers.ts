@@ -144,6 +144,26 @@ export function registerIpcHandlers(
   });
 
   ipcMain.handle(
+    'dv:select-client-export-destination',
+    async (_event, defaultFilename?: string) => {
+      const safeName = (defaultFilename || 'DesignVault-Client-Selection.pdf').replace(
+        /[^a-zA-Z0-9._-]/g,
+        '_',
+      );
+      const res = await showSaveDialogSafe(getWindow(), {
+        title: 'Export Client Design Sheet or ZIP',
+        defaultPath: safeName,
+        filters: [
+          { name: 'Client Presentation PDF', extensions: ['pdf'] },
+          { name: 'PNG Design Crops Archive', extensions: ['zip'] },
+        ],
+      });
+      if (res.canceled || !res.filePath) return null;
+      return path.resolve(res.filePath);
+    },
+  );
+
+  ipcMain.handle(
     'dv:export-file',
     async (_event, sourcePath: string, suggestedFilename: string) => {
       if (typeof sourcePath !== 'string' || !sourcePath.trim()) {

@@ -76,12 +76,23 @@ class AlgorithmBreakdownSchema(BaseModel):
 class StyleSummarySchema(BaseModel):
     dominant_pattern: str
     tags: list[str] = Field(default_factory=list)
+    privacy_level: str = "Semi-Private"
+    open_area_percent: float = 50.0
     square_ratio: float
     rounded_ratio: float
     diamond_ratio: float
+    hexagon_ratio: float = 0.0
+    linear_wave_ratio: float = 0.0
     organic_ratio: float
+    radial_symmetry: float = 0.0
     symmetry_score: float
     inner_cutouts_count: int
+
+
+class ExportClientSheetRequest(BaseModel):
+    design_ids: list[int] = Field(..., min_length=1, max_length=100)
+    destination_path: str
+    title: str = "DesignVault — Client CNC Selection"
 
 
 class RelatedStyleBreakdownSchema(BaseModel):

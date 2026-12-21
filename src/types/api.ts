@@ -89,10 +89,15 @@ export type SearchMode = 'both' | 'exact' | 'related';
 export interface StyleSummary {
   dominant_pattern: string;
   tags: string[];
+  privacy_level: string;
+  open_area_percent: number;
   square_ratio: number;
   rounded_ratio: number;
   diamond_ratio: number;
+  hexagon_ratio: number;
+  linear_wave_ratio: number;
   organic_ratio: number;
+  radial_symmetry: number;
   symmetry_score: number;
   inner_cutouts_count: number;
 }

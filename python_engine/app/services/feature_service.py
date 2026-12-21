@@ -10,6 +10,8 @@ import numpy as np
 
 from app.schemas.schemas import StyleSummarySchema
 
+STYLE_TRAITS_LEN = 15
+
 
 @dataclass
 class DesignFeatureBundle:
@@ -23,8 +25,8 @@ class DesignFeatureBundle:
     aspect_ratio: float
     ink_density: float
     solidity: float
-    style_vec: np.ndarray      # (S,) float32 L2-normalized layout-invariant style & inner-pattern vector
-    style_traits: np.ndarray   # (10,) float32 [sq, rnd, dia, org, hv, diag, curve, sym, cutout_norm, hole_count]
+    style_vec: np.ndarray      # (32,) float32 L2-normalized layout-invariant CNC style vector
+    style_traits: np.ndarray   # (15,) float32 CNC geometry & layout traits
     has_style_features: bool = True
 
     def to_bytes(self) -> bytes:
@@ -55,12 +57,16 @@ class DesignFeatureBundle:
             ink_density = float(meta[1])
             solidity = float(meta[2])
 
-            if "style_vec" in zf.files and "style_traits" in zf.files:
+            if (
+                "style_vec" in zf.files
+                and "style_traits" in zf.files
+                and len(zf["style_traits"]) == STYLE_TRAITS_LEN
+            ):
                 style_vec = zf["style_vec"]
                 style_traits = zf["style_traits"]
                 has_style = True
             else:
-                # Backward-compatible fallback for older indexed rows without style_vec
+                # Backward-compatible lazy fallback for older indexed DB rows
                 style_vec, style_traits = FeatureService.compute_style_signature_from_patch(
                     tpl_gray, tpl_edge, aspect_ratio, ink_density
                 )
@@ -98,7 +104,6 @@ class FeatureService:
         else:
             gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
 
-        # Auto-detect background polarity from border perimeter unless overridden
         if force_invert is None:
             border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
             invert = float(np.median(border)) < 115.0
@@ -108,7 +113,6 @@ class FeatureService:
         if invert:
             gray = 255 - gray
 
-        # Robust contrast stretch (2nd..98th percentile -> 0..255) to handle dim camera photos
         p2, p98 = np.percentile(gray, (2, 98))
         if p98 - p2 > 12.0:
             stretched = np.clip((gray.astype(np.float32) - p2) * (255.0 / (p98 - p2)), 0, 255).astype(
@@ -212,17 +216,18 @@ class FeatureService:
         return combined
 
     @staticmethod
-    def _compute_global_orientation_hist12(gray_img: np.ndarray) -> tuple[np.ndarray, float, float, float]:
+    def _compute_global_orientation_hist12(
+        gray_img: np.ndarray,
+    ) -> tuple[np.ndarray, float, float, float, float]:
         """12-bin layout-invariant gradient orientation histogram (0..180 deg, 15 deg/bin)."""
         gx = cv2.Sobel(gray_img, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(gray_img, cv2.CV_32F, 0, 1, ksize=3)
         mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
-        # Focus on genuine edges (suppress flat noise)
         thresh = max(10.0, float(np.percentile(mag, 65)))
         mask = mag > thresh
         if not np.any(mask):
             hist = np.full(12, 1.0 / 12.0, dtype=np.float32)
-            return hist, 0.33, 0.33, 0.34
+            return hist, 0.33, 0.33, 0.34, 0.0
 
         m_vals = mag[mask]
         a_vals = np.mod(ang[mask], 180.0)
@@ -239,34 +244,75 @@ class FeatureService:
         total = float(np.sum(hist)) + 1e-6
         hist_prob = hist / total
 
-        # Axis-aligned horizontal/vertical edges (bins 0, 6 and tight neighbors)
-        hv_ratio = float(hist_prob[0] + hist_prob[6] + 0.35 * (hist_prob[1] + hist_prob[11] + hist_prob[5] + hist_prob[7]))
-        # Diagonal edges (~45 deg & ~135 deg: bins 3, 9)
-        diag_ratio = float(hist_prob[3] + hist_prob[9] + 0.35 * (hist_prob[2] + hist_prob[4] + hist_prob[8] + hist_prob[10]))
-        # Curve smoothness (entropy/distribution across off-axis bins)
+        hv_ratio = float(
+            hist_prob[0]
+            + hist_prob[6]
+            + 0.35 * (hist_prob[1] + hist_prob[11] + hist_prob[5] + hist_prob[7])
+        )
+        diag_ratio = float(
+            hist_prob[3]
+            + hist_prob[9]
+            + 0.35 * (hist_prob[2] + hist_prob[4] + hist_prob[8] + hist_prob[10])
+        )
         curve_ratio = float(1.0 - min(1.0, abs(hist_prob[0] + hist_prob[6] - (1.0 / 6.0)) * 1.4))
-        return hist_prob, float(np.clip(hv_ratio, 0.0, 1.0)), float(np.clip(diag_ratio, 0.0, 1.0)), curve_ratio
+        # Parallel flow dominance (strong single-axis louvers/stripes/waves)
+        anisotropy = float(np.clip((float(np.max(hist_prob)) - (1.0 / 12.0)) * 2.4, 0.0, 1.0))
+        return (
+            hist_prob,
+            float(np.clip(hv_ratio, 0.0, 1.0)),
+            float(np.clip(diag_ratio, 0.0, 1.0)),
+            curve_ratio,
+            anisotropy,
+        )
 
     @staticmethod
-    def _compute_symmetry_score(tpl_edge: np.ndarray) -> float:
+    def _compute_symmetry_metrics(tpl_edge: np.ndarray) -> tuple[float, float]:
+        """Return (bilateral_symmetry, radial_rotational_symmetry) in [0, 1]."""
         e = tpl_edge.astype(np.float32)
         e_norm = e - float(np.mean(e))
         denom = float(np.linalg.norm(e_norm))
         if denom < 1e-5:
-            return 0.5
+            return 0.5, 0.5
+
+        def cos_sim(other: np.ndarray) -> float:
+            return max(
+                0.0, float(np.sum(e_norm * other) / (denom * float(np.linalg.norm(other)) + 1e-6))
+            )
+
         fh = cv2.flip(e_norm, 1)
         fv = cv2.flip(e_norm, 0)
-        sim_h = max(0.0, float(np.sum(e_norm * fh) / (denom * float(np.linalg.norm(fh)) + 1e-6)))
-        sim_v = max(0.0, float(np.sum(e_norm * fv) / (denom * float(np.linalg.norm(fv)) + 1e-6)))
-        return float(np.clip(0.5 * (sim_h + sim_v), 0.0, 1.0))
+        bilateral = 0.5 * (cos_sim(fh) + cos_sim(fv))
+
+        r90 = cv2.rotate(e_norm, cv2.ROTATE_90_CLOCKWISE)
+        r180 = cv2.rotate(e_norm, cv2.ROTATE_180)
+        center = (e_norm.shape[1] / 2.0, e_norm.shape[0] / 2.0)
+        m45 = cv2.getRotationMatrix2D(center, 45.0, 1.0)
+        r45 = cv2.warpAffine(e_norm, m45, (e_norm.shape[1], e_norm.shape[0]), borderValue=0.0)
+        radial = 0.45 * cos_sim(r90) + 0.30 * cos_sim(r180) + 0.25 * cos_sim(r45)
+
+        return float(np.clip(bilateral, 0.0, 1.0)), float(np.clip(radial, 0.0, 1.0))
+
+    @staticmethod
+    def _compute_center_vs_border_ratio(canon_fg: np.ndarray) -> float:
+        """Distinguish framed/arch border CNC panels from uniform all-over jali sheets."""
+        h, w = canon_fg.shape
+        y1, y2 = int(h * 0.25), int(h * 0.75)
+        x1, x2 = int(w * 0.25), int(w * 0.75)
+        center_density = float(np.mean(canon_fg[y1:y2, x1:x2] > 0))
+        all_density = float(np.mean(canon_fg > 0))
+        border_density = max(1e-4, (all_density * 4.0 - center_density) / 3.0)
+        ratio = center_density / (center_density + border_density + 1e-4)
+        return float(np.clip(ratio, 0.0, 1.0))
 
     @staticmethod
     def _extract_inner_pattern_geometry(
         canon_fg: np.ndarray,
-    ) -> tuple[float, float, float, float, np.ndarray, int]:
+    ) -> tuple[float, float, float, float, float, float, np.ndarray, int, float, float]:
         """
         Inspect all inner cutouts (holes inside strokes/frames) and discrete sub-motifs
-        to quantify Square/Rectangle, Rounded/Circular, Diamond/Diagonal, and Organic/Floral ratios.
+        to classify 6 interior CNC pattern families:
+          square, rounded, diamond, hexagon/honeycomb, linear/wave, organic/floral
+        plus scale histogram, sub-motif count, cutout size variance, and open-area ratio.
         """
         h, w = canon_fg.shape
         canvas_area = float(h * w)
@@ -275,45 +321,53 @@ class FeatureService:
         sq_w = 0.0
         rnd_w = 0.0
         dia_w = 0.0
+        hex_w = 0.0
+        lin_w = 0.0
         org_w = 0.0
         scale_hist = np.zeros(4, dtype=np.float32)
+        sub_areas: list[float] = []
+        hole_area_sum = 0.0
         sub_count = 0
 
         if contours and hierarchy is not None:
             hier = hierarchy[0]
             for idx, cnt in enumerate(contours):
                 area = float(cv2.contourArea(cnt))
-                if area < 24.0 or area > 0.72 * canvas_area:
+                if area < 24.0 or area > 0.74 * canvas_area:
                     continue
                 peri = float(cv2.arcLength(cnt, True))
                 if peri < 12.0:
                     continue
 
                 _x, _y, bw, bh = cv2.boundingRect(cnt)
-                if bw < 6 or bh < 6:
+                if bw < 5 or bh < 5:
                     continue
 
-                # Ignore full-canvas frame stroke unless it's a discrete sub-shape
                 parent_idx = int(hier[idx][3])
                 is_hole = parent_idx >= 0
                 if not is_hole and bw > 0.85 * w and bh > 0.85 * h:
-                    # Outer border of a framed panel; inner holes carry its pattern!
                     continue
 
                 sub_count += 1
+                sub_areas.append(area)
+                if is_hole:
+                    hole_area_sum += area
+
                 weight = math.sqrt(area)
                 circularity = min(1.0, (4.0 * math.pi * area) / max(peri * peri, 1e-6))
 
                 rect = cv2.minAreaRect(cnt)
                 rw, rh = rect[1]
+                min_side = max(min(rw, rh), 1.0)
+                max_side = max(rw, rh)
+                elongation = max_side / min_side
                 rect_area = max(rw * rh, 1.0)
                 rect_fill = area / rect_area
                 aa_fill = area / max(float(bw * bh), 1.0)
 
-                approx = cv2.approxPolyDP(cnt, 0.042 * peri, True)
+                approx = cv2.approxPolyDP(cnt, 0.040 * peri, True)
                 verts = len(approx)
 
-                # Scale bucket relative to canonical 320x320 canvas
                 rel_area = area / canvas_area
                 if rel_area < 0.0025:
                     scale_hist[0] += weight
@@ -324,31 +378,55 @@ class FeatureService:
                 else:
                     scale_hist[3] += weight
 
-                if verts == 4 and rect_fill >= 0.72 and aa_fill >= 0.66:
+                # Elongated louvers / parallel slats / wave slots
+                if elongation >= 3.4:
+                    lin_w += weight
+                elif verts == 4 and rect_fill >= 0.72 and aa_fill >= 0.66:
                     sq_w += weight
-                elif verts in (3, 4) and rect_fill >= 0.68 and aa_fill < 0.66:
+                elif verts in (3, 4) and rect_fill >= 0.66 and aa_fill < 0.66:
                     dia_w += weight
-                elif circularity >= 0.70 or (verts >= 7 and circularity >= 0.48):
+                elif verts in (5, 6) and rect_fill >= 0.60 and circularity >= 0.58:
+                    hex_w += weight
+                elif circularity >= 0.72 or (verts >= 7 and circularity >= 0.50):
                     rnd_w += weight
                 elif verts >= 5 and rect_fill >= 0.80 and circularity >= 0.64:
-                    rnd_w += weight * 0.85
-                    sq_w += weight * 0.15
+                    rnd_w += weight * 0.80
+                    sq_w += weight * 0.20
                 else:
                     org_w += weight
 
-        total_w = sq_w + rnd_w + dia_w + org_w
+        size_cv = 0.0
+        # Exclude single full-panel outer frame border hole (>45% area) when measuring cell-size uniformity
+        cell_areas = [a for a in sub_areas if a <= 0.45 * canvas_area]
+        if len(cell_areas) >= 3:
+            mean_a = float(np.mean(cell_areas))
+            std_a = float(np.std(cell_areas))
+            size_cv = float(np.clip((std_a / max(mean_a, 1.0)) / 1.5, 0.0, 1.0))
+
+        # Effective CNC open cut-out ratio (percentage of open air vs solid sheet)
+        fg_ratio = float(np.mean(canon_fg > 0))
+        if hole_area_sum > 0.08 * canvas_area:
+            open_area = float(np.clip(hole_area_sum / (0.88 * 0.88 * canvas_area), 0.08, 0.92))
+        else:
+            open_area = float(np.clip(1.0 - fg_ratio, 0.08, 0.92))
+
+        total_w = sq_w + rnd_w + dia_w + hex_w + lin_w + org_w
         if total_w < 1e-5:
-            # Fallback if design is pure open line-art without closed holes
-            return 0.25, 0.25, 0.25, 0.25, np.full(4, 0.25, dtype=np.float32), sub_count
+            u = 1.0 / 6.0
+            return u, u, u, u, u, u, np.full(4, 0.25, dtype=np.float32), sub_count, size_cv, open_area
 
         scale_prob = scale_hist / (float(np.sum(scale_hist)) + 1e-6)
         return (
             float(sq_w / total_w),
             float(rnd_w / total_w),
             float(dia_w / total_w),
+            float(hex_w / total_w),
+            float(lin_w / total_w),
             float(org_w / total_w),
             scale_prob.astype(np.float32),
             sub_count,
+            size_cv,
+            open_area,
         )
 
     @classmethod
@@ -360,52 +438,92 @@ class FeatureService:
         aspect_ratio: float,
         ink_density: float,
     ) -> tuple[np.ndarray, np.ndarray]:
-        ori_hist12, hv_ratio, diag_ratio, curve_ratio = cls._compute_global_orientation_hist12(canon_g)
-        sym_score = cls._compute_symmetry_score(tpl_edge)
-        sq_r, rnd_r, dia_r, org_r, scale_hist4, sub_count = cls._extract_inner_pattern_geometry(canon_fg)
+        ori_hist12, hv_ratio, diag_ratio, curve_ratio, anisotropy = (
+            cls._compute_global_orientation_hist12(canon_g)
+        )
+        bilateral_sym, radial_sym = cls._compute_symmetry_metrics(tpl_edge)
+        center_ratio = cls._compute_center_vs_border_ratio(canon_fg)
 
-        # Blend orientation cues gently when a pure open-line grid has fewer closed holes
+        (
+            sq_r,
+            rnd_r,
+            dia_r,
+            hex_r,
+            lin_r,
+            org_r,
+            scale_hist4,
+            sub_count,
+            size_cv,
+            open_area,
+        ) = cls._extract_inner_pattern_geometry(canon_fg)
+
+        # Blend orientation cues gently when open-line CNC panels have very few closed cutouts
         if sub_count < 3:
-            if hv_ratio > 0.55:
+            if anisotropy >= 0.62:
+                lin_r = min(1.0, lin_r * 0.4 + anisotropy * 0.6)
+            elif hv_ratio > 0.55:
                 sq_r = min(1.0, sq_r * 0.5 + hv_ratio * 0.5)
             elif diag_ratio > 0.45:
                 dia_r = min(1.0, dia_r * 0.5 + diag_ratio * 0.5)
             else:
                 rnd_r = min(1.0, rnd_r * 0.5 + curve_ratio * 0.5)
-            s_tot = sq_r + rnd_r + dia_r + org_r + 1e-6
-            sq_r, rnd_r, dia_r, org_r = sq_r / s_tot, rnd_r / s_tot, dia_r / s_tot, org_r / s_tot
+            tot = sq_r + rnd_r + dia_r + hex_r + lin_r + org_r + 1e-6
+            sq_r, rnd_r, dia_r, hex_r, lin_r, org_r = (
+                sq_r / tot,
+                rnd_r / tot,
+                dia_r / tot,
+                hex_r / tot,
+                lin_r / tot,
+                org_r / tot,
+            )
 
         count_norm = float(min(1.0, math.log1p(sub_count) / math.log1p(80.0)))
         traits = np.array(
             [
-                sq_r,
-                rnd_r,
-                dia_r,
-                org_r,
+                sq_r,           # 0: Square / Brick
+                rnd_r,          # 1: Rounded / Bubble
+                dia_r,          # 2: Diamond / Chevron
+                hex_r,          # 3: Hexagon / Honeycomb
+                lin_r,          # 4: Linear Louver / Wave
+                org_r,          # 5: Floral / Organic / Voronoi
+                hv_ratio,       # 6: 0/90 deg lines
+                diag_ratio,     # 7: 45/135 deg lines
+                curve_ratio,    # 8: Curve smoothness
+                bilateral_sym,  # 9: Bilateral symmetry
+                radial_sym,     # 10: Radial mandala/Moroccan symmetry
+                center_ratio,   # 11: Center vs border (Framed/Arch vs All-Over)
+                size_cv,        # 12: Cutout size variance (Voronoi/Mixed vs Uniform)
+                open_area,      # 13: CNC open cut-out ratio (Airy vs Solid)
+                count_norm,     # 14: Normalized inner cutout count
+            ],
+            dtype=np.float32,
+        )
+
+        # 32-dim L2-normalized CNC style vector:
+        # [6 shape families, 12 orientation bins, 4 scale bins, 10 global CNC cues]
+        shape_block = np.array([sq_r, rnd_r, dia_r, hex_r, lin_r, org_r], dtype=np.float32)
+        shape_block /= np.linalg.norm(shape_block) + 1e-6
+        ori_block = ori_hist12 / (np.linalg.norm(ori_hist12) + 1e-6)
+        scale_block = scale_hist4 / (np.linalg.norm(scale_hist4) + 1e-6)
+        cue_block = np.array(
+            [
                 hv_ratio,
                 diag_ratio,
                 curve_ratio,
-                sym_score,
+                bilateral_sym,
+                radial_sym,
+                center_ratio,
+                size_cv,
+                open_area,
                 count_norm,
                 float(np.clip(aspect_ratio / 2.0, 0.1, 1.0)),
             ],
             dtype=np.float32,
         )
-
-        # Build 26-dim L2-normalized style descriptor:
-        # [4 shape ratios, 12 orientation bins, 4 cutout scale bins, 6 global cues]
-        shape_block = np.array([sq_r, rnd_r, dia_r, org_r], dtype=np.float32)
-        shape_block /= np.linalg.norm(shape_block) + 1e-6
-        ori_block = ori_hist12 / (np.linalg.norm(ori_hist12) + 1e-6)
-        scale_block = scale_hist4 / (np.linalg.norm(scale_hist4) + 1e-6)
-        cue_block = np.array(
-            [hv_ratio, diag_ratio, curve_ratio, sym_score, count_norm, float(np.clip(ink_density * 2.0, 0.0, 1.0))],
-            dtype=np.float32,
-        )
         cue_block /= np.linalg.norm(cue_block) + 1e-6
 
         style_vec = np.concatenate(
-            [shape_block * 0.50, ori_block * 0.30, scale_block * 0.12, cue_block * 0.25]
+            [shape_block * 0.50, ori_block * 0.28, scale_block * 0.12, cue_block * 0.28]
         ).astype(np.float32)
         style_vec /= np.linalg.norm(style_vec) + 1e-6
         return style_vec, traits
@@ -418,7 +536,6 @@ class FeatureService:
         aspect_ratio: float,
         ink_density: float,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Fallback style signature computed from stored 64x64 patches for older DB rows."""
         up_g = cv2.resize(tpl_gray, (cls.CANONICAL_ORB_SIZE, cls.CANONICAL_ORB_SIZE), interpolation=cv2.INTER_CUBIC)
         up_fg = (
             cv2.resize(tpl_edge, (cls.CANONICAL_ORB_SIZE, cls.CANONICAL_ORB_SIZE), interpolation=cv2.INTER_LINEAR)
@@ -428,40 +545,90 @@ class FeatureService:
 
     @staticmethod
     def summarize_style_traits(traits: np.ndarray) -> StyleSummarySchema:
-        sq, rnd, dia, org, hv, diag, _curve, sym, count_norm, _ar = [float(x) for x in traits]
+        (
+            sq,
+            rnd,
+            dia,
+            hx,
+            lin,
+            org,
+            hv,
+            diag,
+            _curve,
+            bilateral_sym,
+            radial_sym,
+            center_ratio,
+            size_cv,
+            open_area,
+            count_norm,
+        ) = [float(x) for x in traits]
         sub_count = int(round(math.expm1(count_norm * math.log1p(80.0))))
 
-        candidates = [
-            ("Square / Rectangular Pattern", sq),
-            ("Rounded / Circular Pattern", rnd),
-            ("Diamond / Lattice Pattern", dia),
+        families = [
+            ("Square / Brick Grid", sq),
+            ("Rounded / Bubble Pattern", rnd),
+            ("Diamond / Chevron Lattice", dia),
+            ("Hexagon / Honeycomb Jali", hx),
+            ("Linear Louver / Wave Panel", lin),
             ("Floral / Organic Motif", org),
         ]
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        dominant = candidates[0][0]
-        if candidates[0][1] < 0.32 and hv >= 0.52:
-            dominant = "Square / Grid Pattern"
+        families.sort(key=lambda item: item[1], reverse=True)
+        dominant = families[0][0]
+
+        # Detect Voronoi/Abstract mixed cells or Radial Mandala when strongly expressed
+        if dominant == "Floral / Organic Motif" and radial_sym >= 0.72:
+            dominant = "Moroccan / Radial Mandala"
+        elif (
+            size_cv >= 0.52
+            and sub_count >= 7
+            and org >= 0.25
+            and (org + rnd) >= 0.50
+            and hx < 0.45
+            and radial_sym < 0.68
+        ):
+            dominant = "Voronoi / Abstract Cells"
+        elif families[0][1] < 0.30 and hv >= 0.52:
+            dominant = "Square / Brick Grid"
+
+        open_pct = round(open_area * 100.0, 1)
+        if open_area >= 0.55:
+            privacy = "Open / Airy"
+        elif open_area >= 0.30:
+            privacy = "Semi-Private"
+        else:
+            privacy = "Heavy / Privacy"
 
         tags: list[str] = [dominant]
-        if hv >= 0.52:
-            tags.append("Grid Lines (0°/90°)")
-        if diag >= 0.42:
-            tags.append("Diagonal Geometry")
-        if sym >= 0.72:
-            tags.append("Symmetrical")
-        if sub_count >= 16:
+        if radial_sym >= 0.70 and "Mandala" not in dominant:
+            tags.append("Radial / Mandala Symmetry")
+        elif bilateral_sym >= 0.72:
+            tags.append("Symmetrical Panel")
+
+        if center_ratio < 0.34:
+            tags.append("Framed / Arch Border")
+        elif sub_count >= 16:
             tags.append("Fine Multi-Cutout Jali")
-        elif sub_count >= 4:
-            tags.append("Multi-Motif Panel")
+
+        if hv >= 0.54 and "Square" not in dominant and "Linear" not in dominant:
+            tags.append("0°/90° Grid Lines")
+        elif diag >= 0.44 and "Diamond" not in dominant:
+            tags.append("Diagonal Lattice")
+
+        tags.append(privacy)
 
         return StyleSummarySchema(
             dominant_pattern=dominant,
             tags=tags[:4],
+            privacy_level=privacy,
+            open_area_percent=open_pct,
             square_ratio=round(sq, 3),
             rounded_ratio=round(rnd, 3),
             diamond_ratio=round(dia, 3),
+            hexagon_ratio=round(hx, 3),
+            linear_wave_ratio=round(lin, 3),
             organic_ratio=round(org, 3),
-            symmetry_score=round(sym, 3),
+            radial_symmetry=round(radial_sym, 3),
+            symmetry_score=round(bilateral_sym, 3),
             inner_cutouts_count=sub_count,
         )
 

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
 import numpy as np
+import pymupdf
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import func
@@ -18,6 +21,7 @@ from app.schemas.schemas import (
     BackupRestoreRequest,
     DashboardSummarySchema,
     DesignItemSchema,
+    ExportClientSheetRequest,
     FavoriteItemSchema,
     ImportPdfRequest,
     ImportPdfResponse,
@@ -328,6 +332,102 @@ def delete_design(request: Request, design_id: int) -> dict[str, bool]:
     svcs.storage.delete_file_if_in_storage(crop_p)
     svcs.storage.delete_file_if_in_storage(thumb_p)
     return {"deleted": True}
+
+
+@router.post("/designs/export-sheet")
+def export_client_sheet(request: Request, payload: ExportClientSheetRequest) -> dict:
+    """Export multiple selected designs as a client presentation PDF or PNG crops ZIP."""
+    svcs = _get_services(request)
+    dest = Path(payload.destination_path).resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    with svcs.db.session_scope() as session:
+        rows = (
+            session.query(Design, PdfDocument, PdfPage)
+            .join(PdfDocument, Design.pdf_id == PdfDocument.id)
+            .join(PdfPage, Design.page_id == PdfPage.id)
+            .filter(Design.id.in_(payload.design_ids))
+            .all()
+        )
+        by_id = {d.id: (d, doc, page) for d, doc, page in rows}
+        ordered = [by_id[did] for did in payload.design_ids if did in by_id]
+
+    if not ordered:
+        raise HTTPException(status_code=404, detail="No matching designs found to export")
+
+    if dest.suffix.lower() == ".zip":
+        tmp_zip = svcs.paths.cache_dir / "client_export.zip.tmp"
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, (d, doc, page) in enumerate(ordered, start=1):
+                src = Path(d.crop_image_path)
+                if not src.exists():
+                    continue
+                stem = sanitize_filename(Path(doc.filename).stem)[:50]
+                arcname = f"{idx:02d}_{stem}_p{page.page_number}_d{d.design_number}.png"
+                zf.write(src, arcname=arcname)
+        os.replace(tmp_zip, dest)
+        return {"export_path": str(dest), "count": len(ordered), "format": "zip"}
+
+    if dest.suffix.lower() != ".pdf":
+        dest = dest.with_suffix(".pdf")
+
+    pdf_doc = pymupdf.open()
+    page_w, page_h = 595.28, 841.89  # A4 portrait
+    cols, rows_per_page = 2, 3
+    per_page = cols * rows_per_page
+    margin_x, top_margin, bottom_margin = 36.0, 68.0, 34.0
+    gap_x, gap_y = 18.0, 18.0
+    cell_w = (page_w - 2 * margin_x - gap_x * (cols - 1)) / cols
+    cell_h = (page_h - top_margin - bottom_margin - gap_y * (rows_per_page - 1)) / rows_per_page
+
+    total_pages = max(1, (len(ordered) + per_page - 1) // per_page)
+    for page_idx in range(total_pages):
+        pg = pdf_doc.new_page(width=page_w, height=page_h)
+        # Header
+        pg.insert_text(
+            (margin_x, 34.0),
+            payload.title[:80],
+            fontsize=14,
+            fontname="helv",
+            color=(0.06, 0.09, 0.16),
+        )
+        pg.insert_text(
+            (margin_x, 50.0),
+            f"Prepared {datetime.now().strftime('%Y-%m-%d')}  |  Page {page_idx + 1} of {total_pages}  |  {len(ordered)} Designs",
+            fontsize=9,
+            fontname="helv",
+            color=(0.35, 0.42, 0.52),
+        )
+        pg.draw_line((margin_x, 56.0), (page_w - margin_x, 56.0), color=(0.85, 0.88, 0.92), width=0.8)
+
+        chunk = ordered[page_idx * per_page : (page_idx + 1) * per_page]
+        for slot_i, (d, doc, page) in enumerate(chunk):
+            r = slot_i // cols
+            c = slot_i % cols
+            x0 = margin_x + c * (cell_w + gap_x)
+            y0 = top_margin + r * (cell_h + gap_y)
+            card_rect = pymupdf.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+            pg.draw_rect(card_rect, color=(0.84, 0.87, 0.91), fill=(1, 1, 1), width=0.8)
+
+            img_rect = pymupdf.Rect(x0 + 10, y0 + 10, x0 + cell_w - 10, y0 + cell_h - 34)
+            src = Path(d.crop_image_path)
+            if src.exists():
+                pg.insert_image(img_rect, filename=str(src), keep_proportion=True)
+
+            label = f"Option {page_idx * per_page + slot_i + 1}: {doc.filename[:28]} (P{page.page_number} · D#{d.design_number})"
+            pg.insert_text(
+                (x0 + 10, y0 + cell_h - 14),
+                label,
+                fontsize=8.5,
+                fontname="helv",
+                color=(0.15, 0.20, 0.28),
+            )
+
+    tmp_pdf = svcs.paths.cache_dir / "client_sheet.pdf.tmp"
+    pdf_doc.save(str(tmp_pdf), deflate=True)
+    pdf_doc.close()
+    os.replace(tmp_pdf, dest)
+    return {"export_path": str(dest), "count": len(ordered), "format": "pdf"}
 
 
 @router.post("/pages/{page_id}/resegment")

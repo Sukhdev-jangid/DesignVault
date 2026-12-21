@@ -136,6 +136,28 @@ def test_full_api_workflow_import_search_manual_crop_and_backup(tmp_path: Path) 
             == 200
         )
 
+        # 8b. Export selected matching + related designs for client (.pdf presentation sheet & .zip)
+        selected_ids = [designs_res["items"][0]["id"], designs_res["items"][1]["id"], designs_res["items"][2]["id"]]
+        client_pdf = tmp_path / "client_options.pdf"
+        exp_pdf = client.post(
+            "/api/designs/export-sheet",
+            json={"design_ids": selected_ids, "destination_path": str(client_pdf)},
+            headers=headers,
+        )
+        assert exp_pdf.status_code == 200
+        assert exp_pdf.json()["format"] == "pdf"
+        assert client_pdf.exists() and client_pdf.read_bytes().startswith(b"%PDF")
+
+        client_zip = tmp_path / "client_options.zip"
+        exp_zip = client.post(
+            "/api/designs/export-sheet",
+            json={"design_ids": selected_ids, "destination_path": str(client_zip)},
+            headers=headers,
+        )
+        assert exp_zip.status_code == 200
+        assert exp_zip.json()["format"] == "zip"
+        assert client_zip.exists() and client_zip.stat().st_size > 1000
+
         # 9. Backup archive & restore verification
         backup_zip = tmp_path / "vault_backup.zip"
         b_res = client.post(

@@ -306,4 +306,19 @@ export class DesignVaultApiClient {
       body: JSON.stringify({ source_path: sourcePath }),
     });
   }
+
+  public exportClientSheet(
+    designIds: number[],
+    destinationPath: string,
+    title = 'DesignVault — Client CNC Selection',
+  ): Promise<{ export_path: string; count: number; format: string }> {
+    return this.request('/api/designs/export-sheet', {
+      method: 'POST',
+      body: JSON.stringify({
+        design_ids: designIds,
+        destination_path: destinationPath,
+        title,
+      }),
+    });
+  }
 }

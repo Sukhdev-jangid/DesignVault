@@ -385,73 +385,88 @@ class MatchingService:
         qt = q.style_traits
         tt = t.style_traits
 
-        # 1. Inner cutout & sub-motif geometry (Square vs Rounded vs Diamond vs Organic)
-        q_shapes = qt[:4]
-        t_shapes = tt[:4]
+        # 1. Inner cutout & sub-motif geometry across 6 CNC families
+        #    [square, rounded, diamond, hexagon, linear_wave, organic]
+        q_shapes = qt[:6]
+        t_shapes = tt[:6]
         q_norm = float(np.linalg.norm(q_shapes)) + 1e-6
         t_norm = float(np.linalg.norm(t_shapes)) + 1e-6
         shape_cos = float(np.dot(q_shapes, t_shapes) / (q_norm * t_norm))
         shape_l1 = 1.0 - 0.5 * float(np.sum(np.abs(q_shapes - t_shapes)))
-        count_sim = 1.0 - min(1.0, abs(float(qt[8]) - float(tt[8])))
-        inner_raw = 0.55 * shape_cos + 0.30 * shape_l1 + 0.15 * count_sim
+        count_sim = 1.0 - min(1.0, abs(float(qt[14]) - float(tt[14])))
+        var_sim = 1.0 - min(1.0, abs(float(qt[12]) - float(tt[12])))
+        inner_raw = 0.50 * shape_cos + 0.25 * shape_l1 + 0.15 * count_sim + 0.10 * var_sim
 
-        # Strong separation: if query has a clear dominant geometry (e.g., Square vs Rounded),
-        # reward matching that dominant geometry and penalize opposite geometry.
+        # Dominant pattern family reinforcement & cross-family separation
         q_dom_idx = int(np.argmax(q_shapes))
         t_dom_idx = int(np.argmax(t_shapes))
-        if q_shapes[q_dom_idx] >= 0.38:
+        if q_shapes[q_dom_idx] >= 0.34:
             if q_dom_idx == t_dom_idx:
-                inner_raw = min(1.0, inner_raw + 0.08)
-            elif t_shapes[q_dom_idx] < 0.22:
-                inner_raw *= 0.62
+                inner_raw = min(1.0, inner_raw + 0.09)
+            elif t_shapes[q_dom_idx] < 0.20:
+                inner_raw *= 0.60
 
-        # 2. Layout-invariant orientation & cutout-scale vector (indices 4:20 of style_vec)
-        q_ori_scale = q.style_vec[4:20]
-        t_ori_scale = t.style_vec[4:20]
+        # 2. Layout-invariant 12-bin edge orientation & 4-bin cutout scale (indices 6:22 of style_vec)
+        q_ori_scale = q.style_vec[6:22]
+        t_ori_scale = t.style_vec[6:22]
         os_cos = float(
             np.dot(q_ori_scale, t_ori_scale)
             / ((float(np.linalg.norm(q_ori_scale)) + 1e-6) * (float(np.linalg.norm(t_ori_scale)) + 1e-6))
         )
-        # Also allow 90-deg shifted orientation equivalence for 12-bin orientation slice (4:16)
-        q_ori12 = q.style_vec[4:16]
-        t_ori12_rot90 = np.roll(t.style_vec[4:16], 6)
+        # Allow 90-deg shifted orientation equivalence for 12-bin orientation slice (6:18)
+        q_ori12 = q.style_vec[6:18]
+        t_ori12_rot90 = np.roll(t.style_vec[6:18], 6)
         ori_rot_cos = float(
             np.dot(q_ori12, t_ori12_rot90)
             / ((float(np.linalg.norm(q_ori12)) + 1e-6) * (float(np.linalg.norm(t_ori12_rot90)) + 1e-6))
         )
         ori_raw = max(os_cos, 0.94 * ori_rot_cos)
 
-        # 3. Symmetry, aspect ratio & coarse structural affinity
-        sym_sim = 1.0 - abs(float(qt[7]) - float(tt[7]))
+        # 3. Symmetry (bilateral & radial), framing vs all-over, CNC open-area & layout affinity
+        bilateral_sim = 1.0 - abs(float(qt[9]) - float(tt[9]))
+        radial_sim = 1.0 - abs(float(qt[10]) - float(tt[10]))
+        framing_sim = 1.0 - abs(float(qt[11]) - float(tt[11]))
+        open_area_sim = 1.0 - abs(float(qt[13]) - float(tt[13]))
         ar_sim = min(q.aspect_ratio, t.aspect_ratio) / max(q.aspect_ratio, t.aspect_ratio, 1e-4)
         struct_cos = max(0.0, float(np.dot(q.struct_vec, t.struct_vec)))
-        sym_layout_raw = 0.45 * sym_sim + 0.25 * ar_sim + 0.30 * struct_cos
+        sym_layout_raw = (
+            0.25 * bilateral_sim
+            + 0.25 * radial_sim
+            + 0.15 * framing_sim
+            + 0.15 * open_area_sim
+            + 0.10 * ar_sim
+            + 0.10 * struct_cos
+        )
 
-        combined = 0.50 * inner_raw + 0.32 * ori_raw + 0.18 * sym_layout_raw
-        # Calibrate smoothly into 0..100
+        combined = 0.50 * inner_raw + 0.30 * ori_raw + 0.20 * sym_layout_raw
         related_score = round(float(np.clip((combined ** 0.85) * 100.0, 0.0, 100.0)), 2)
 
         t_summary = FeatureService.summarize_style_traits(tt)
+        q_summary = FeatureService.summarize_style_traits(qt)
         reason_parts: list[str] = []
-        if q_dom_idx == t_dom_idx or t_shapes[q_dom_idx] >= 0.30:
+        if q_dom_idx == t_dom_idx or t_shapes[q_dom_idx] >= 0.28:
             shape_names = [
-                "square/rectangular inner cutouts",
-                "rounded/circular inner motifs",
-                "diamond/diagonal lattice cuts",
-                "curved floral/organic motifs",
+                "square/brick grid cutouts",
+                "rounded/bubble motifs",
+                "diamond/chevron lattice cuts",
+                "hexagonal/honeycomb cells",
+                "linear/wave louver slots",
+                "floral/organic curve motifs",
             ]
             reason_parts.append(f"Shares {shape_names[q_dom_idx]}")
-        if float(qt[4]) >= 0.50 and float(tt[4]) >= 0.45:
+        if float(qt[10]) >= 0.68 and float(tt[10]) >= 0.65:
+            reason_parts.append("radial mandala symmetry")
+        elif float(qt[6]) >= 0.52 and float(tt[6]) >= 0.45:
             reason_parts.append("0°/90° grid alignment")
-        elif float(qt[5]) >= 0.40 and float(tt[5]) >= 0.35:
+        elif float(qt[7]) >= 0.40 and float(tt[7]) >= 0.35:
             reason_parts.append("diagonal lattice angles")
-        if float(qt[7]) >= 0.70 and float(tt[7]) >= 0.65:
-            reason_parts.append("symmetrical panel layout")
+        if q_summary.privacy_level == t_summary.privacy_level:
+            reason_parts.append(f"{t_summary.privacy_level.lower()} CNC density")
 
         match_reason = (
             " · ".join(reason_parts)
             if reason_parts
-            else f"Similar {t_summary.dominant_pattern.lower()} & texture"
+            else f"Similar {t_summary.dominant_pattern.lower()} & {t_summary.privacy_level.lower()} density"
         )
 
         breakdown = RelatedStyleBreakdownSchema(

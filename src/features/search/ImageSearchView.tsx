@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
   FolderOpen,
   Heart,
@@ -13,6 +15,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Upload,
 } from 'lucide-react';
 import { DesignPreviewModal } from '@/components/designs/DesignPreviewModal';
@@ -78,6 +81,9 @@ export const ImageSearchView: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
   const [previewSelection, setPreviewSelection] = useState<PreviewSelection | null>(null);
+  const [relatedStyleFilter, setRelatedStyleFilter] = useState<string>('all');
+  const [selectedForClient, setSelectedForClient] = useState<number[]>([]);
+  const [exportingClientPack, setExportingClientPack] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -123,6 +129,8 @@ export const ImageSearchView: React.FC = () => {
       try {
         const res = await api.searchByUpload(file, buildSearchOptions(overrides));
         setSearchResponse(res);
+        setRelatedStyleFilter('all');
+        setSelectedForClient([]);
         setQueryPreviewUrl(api.getAssetUrl(res.reference_image_path));
         setQueryPath(res.reference_image_path);
       } catch (err) {
@@ -148,6 +156,8 @@ export const ImageSearchView: React.FC = () => {
       try {
         const res = await api.searchByPath(imgPath, buildSearchOptions(overrides));
         setSearchResponse(res);
+        setRelatedStyleFilter('all');
+        setSelectedForClient([]);
         setQueryPreviewUrl(api.getAssetUrl(res.reference_image_path));
         setQueryPath(res.reference_image_path);
         setQueryFile(null);
@@ -342,16 +352,94 @@ export const ImageSearchView: React.FC = () => {
     });
   };
 
-  const renderCardActions = (design: DesignItem, onInspect: () => void, matches?: SearchResultItem[]) => (
+  const toggleSelectForClient = (designId: number) => {
+    setSelectedForClient((prev) =>
+      prev.includes(designId) ? prev.filter((id) => id !== designId) : [...prev, designId],
+    );
+  };
+
+  const handleExportClientPack = async () => {
+    if (!api || selectedForClient.length === 0) return;
+    if (!window.designVault) {
+      pushToast({
+        type: 'info',
+        title: 'Desktop Export Required',
+        description: 'Run inside DesignVault desktop to pick export destination.',
+      });
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const dest = await window.designVault.selectClientExportDestination(
+      `DesignVault-Client-Options-${stamp}.pdf`,
+    );
+    if (!dest) return;
+    setExportingClientPack(true);
+    try {
+      const res = await api.exportClientSheet(selectedForClient, dest);
+      pushToast({
+        type: 'success',
+        title: `Exported ${res.count} Designs (${res.format.toUpperCase()})`,
+        description: `Ready to send to client: ${res.export_path}`,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Client Export Failed',
+        description: err instanceof Error ? err.message : 'Unable to export client selection',
+      });
+    } finally {
+      setExportingClientPack(false);
+    }
+  };
+
+  const availableRelatedTags = useMemo(() => {
+    if (!searchResponse?.related_results) return [];
+    const seen = new Set<string>();
+    for (const rel of searchResponse.related_results) {
+      if (rel.style_tags[0]) seen.add(rel.style_tags[0]);
+    }
+    return Array.from(seen);
+  }, [searchResponse?.related_results]);
+
+  const filteredRelatedResults = useMemo(() => {
+    if (!searchResponse?.related_results) return [];
+    if (relatedStyleFilter === 'all') return searchResponse.related_results;
+    return searchResponse.related_results.filter((r) =>
+      r.style_tags.includes(relatedStyleFilter),
+    );
+  }, [searchResponse?.related_results, relatedStyleFilter]);
+
+  const renderCardActions = (design: DesignItem, onInspect: () => void, matches?: SearchResultItem[]) => {
+    const isSelected = selectedForClient.includes(design.id);
+    return (
     <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2.5 border-t border-line">
-      <Button
-        variant="primary"
-        size="sm"
-        icon={<FileText className="w-3.5 h-3.5" />}
-        onClick={() => handleOpenDesignInPdf(design, matches)}
-      >
-        Open Page {design.page_number}
-      </Button>
+      <div className="flex items-center gap-1.5">
+        <Button
+          variant="primary"
+          size="sm"
+          icon={<FileText className="w-3.5 h-3.5" />}
+          onClick={() => handleOpenDesignInPdf(design, matches)}
+        >
+          Page {design.page_number}
+        </Button>
+        <button
+          type="button"
+          onClick={() => toggleSelectForClient(design.id)}
+          className={`h-8 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+            isSelected
+              ? 'bg-accent-soft text-accent-ink border-accent/40'
+              : 'bg-surface-panel text-ink-secondary border-line hover:bg-surface-hover'
+          }`}
+          title="Select design for Client PDF / ZIP export"
+        >
+          {isSelected ? (
+            <CheckSquare className="w-3.5 h-3.5 text-accent" />
+          ) : (
+            <Square className="w-3.5 h-3.5" />
+          )}
+          <span>Select</span>
+        </button>
+      </div>
 
       <div className="flex items-center gap-1">
         <Button variant="secondary" size="sm" onClick={onInspect}>
@@ -401,7 +489,8 @@ export const ImageSearchView: React.FC = () => {
         ) : null}
       </div>
     </div>
-  );
+    );
+  };
 
   const previewModalProps = (() => {
     if (!previewSelection) return null;
@@ -529,7 +618,7 @@ export const ImageSearchView: React.FC = () => {
           {searchResponse?.query_style_summary ? (
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
               <span className="font-medium text-ink-secondary">
-                Detected Reference Style:
+                Detected CNC Style:
               </span>
               {searchResponse.query_style_summary.tags.map((tag) => (
                 <Badge key={tag} tone="accent">
@@ -537,9 +626,8 @@ export const ImageSearchView: React.FC = () => {
                 </Badge>
               ))}
               <span className="text-ink-muted tabular-nums">
-                ({searchResponse.query_style_summary.inner_cutouts_count} inner cutouts ·{' '}
-                {Math.round(searchResponse.query_style_summary.square_ratio * 100)}% square,{' '}
-                {Math.round(searchResponse.query_style_summary.rounded_ratio * 100)}% rounded)
+                ({searchResponse.query_style_summary.inner_cutouts_count} cutouts ·{' '}
+                {searchResponse.query_style_summary.open_area_percent.toFixed(0)}% open area)
               </span>
             </div>
           ) : null}
@@ -607,7 +695,7 @@ export const ImageSearchView: React.FC = () => {
               <div className="flex items-center justify-between text-xs text-ink-secondary">
                 <span>Related Pattern Threshold</span>
                 <span className="tabular-nums font-medium text-ink-primary">
-                  {relatedThreshold.toFixed(0)}% (Square / Rounded / Style)
+                  {relatedThreshold.toFixed(0)}% (CNC Style & Inner Pattern)
                 </span>
               </div>
               <input
@@ -718,7 +806,7 @@ export const ImageSearchView: React.FC = () => {
         </Card>
       </div>
 
-      {/* Results Header Summary */}
+      {/* Results Header Summary & Client Export Bar */}
       {searchResponse ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -737,18 +825,40 @@ export const ImageSearchView: React.FC = () => {
               {formatDurationMs(searchResponse.elapsed_ms)}
             </Badge>
           </div>
-          {showExactSection && searchResponse.results_count === 0 && threshold > 75 ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setThreshold(75);
-                rerunCurrent({ threshold: 75 });
-              }}
-            >
-              Lower Exact Threshold to 75%
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedForClient.length > 0 ? (
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<FileDown className="w-3.5 h-3.5" />}
+                  loading={exportingClientPack}
+                  onClick={() => void handleExportClientPack()}
+                >
+                  Export {selectedForClient.length} Selected for Client (PDF/ZIP)
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedForClient([])}
+                >
+                  Clear
+                </Button>
+              </>
+            ) : null}
+            {showExactSection && searchResponse.results_count === 0 && threshold > 75 ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setThreshold(75);
+                  rerunCurrent({ threshold: 75 });
+                }}
+              >
+                Lower Exact Threshold to 75%
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -880,19 +990,48 @@ export const ImageSearchView: React.FC = () => {
                 <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-2">
                   <Layers className="w-4 h-4 text-accent" />
                   <span>
-                    Related & Similar Pattern Suggestions ({searchResponse.related_count})
+                    Related & Similar CNC Pattern Suggestions ({filteredRelatedResults.length})
                   </span>
                   <Badge tone="accent">
-                    Inner Pattern & Style ≥ {searchResponse.related_threshold.toFixed(0)}%
+                    Style ≥ {searchResponse.related_threshold.toFixed(0)}%
                   </Badge>
                 </h3>
                 <span className="text-xs text-ink-muted">
-                  Grouped by inner cutout geometry (square vs rounded vs diamond), line angles,
-                  and motif layout
+                  Matches across Square/Brick, Rounded, Diamond, Honeycomb, Louver/Wave, Radial Mandala, Voronoi & Floral
                 </span>
               </div>
 
-              {searchResponse.related_results.length === 0 ? (
+              {availableRelatedTags.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRelatedStyleFilter('all')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                      relatedStyleFilter === 'all'
+                        ? 'bg-accent text-white border-transparent'
+                        : 'bg-surface-panel text-ink-secondary border-line hover:bg-surface-hover'
+                    }`}
+                  >
+                    All Styles ({searchResponse.related_results.length})
+                  </button>
+                  {availableRelatedTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setRelatedStyleFilter(tag)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                        relatedStyleFilter === tag
+                          ? 'bg-accent text-white border-transparent'
+                          : 'bg-surface-panel text-ink-secondary border-line hover:bg-surface-hover'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {filteredRelatedResults.length === 0 ? (
                 <Card className="text-xs text-ink-secondary py-5 text-center">
                   No additional related designs matched ≥{' '}
                   {searchResponse.related_threshold.toFixed(0)}%. Lower the Related Pattern
@@ -900,7 +1039,7 @@ export const ImageSearchView: React.FC = () => {
                 </Card>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {searchResponse.related_results.map((rel, idx) => {
+                  {filteredRelatedResults.map((rel, idx) => {
                     const { design, related_score, style_tags, match_reason } = rel;
                     return (
                       <Card

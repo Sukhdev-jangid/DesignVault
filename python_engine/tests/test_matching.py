@@ -230,3 +230,74 @@ def test_related_suggestions_separate_square_and_rounded_patterns() -> None:
     assert exact_only_none == []
     assert len(rel_only) >= 2
 
+
+def _draw_louver_cnc_panel(num_slats: int, horizontal: bool = True) -> np.ndarray:
+    img = np.full((280, 280, 3), 255, dtype=np.uint8)
+    cv2.rectangle(img, (16, 16), (264, 264), (20, 20, 20), 6)
+    span = 220 // num_slats
+    for i in range(num_slats):
+        pos = 30 + i * span
+        if horizontal:
+            cv2.rectangle(img, (32, pos), (248, pos + max(8, span // 2)), (20, 20, 20), 3)
+        else:
+            cv2.rectangle(img, (pos, 32), (pos + max(8, span // 2), 248), (20, 20, 20), 3)
+    return img
+
+
+def _draw_hexagon_cnc_panel(rows: int, cols: int) -> np.ndarray:
+    import math as _m
+
+    img = np.full((280, 280, 3), 255, dtype=np.uint8)
+    cv2.rectangle(img, (14, 14), (266, 266), (20, 20, 20), 5)
+    dx = 210 / max(cols, 1)
+    dy = 210 / max(rows, 1)
+    rad = max(12, int(min(dx, dy) * 0.42))
+    for r in range(rows):
+        for c in range(cols):
+            cx = int(45 + c * dx + (dx * 0.25 if r % 2 else 0))
+            cy = int(45 + r * dy)
+            pts = np.array(
+                [
+                    [int(cx + rad * _m.cos(_m.radians(60 * k + 30))), int(cy + rad * _m.sin(_m.radians(60 * k + 30)))]
+                    for k in range(6)
+                ],
+                dtype=np.int32,
+            )
+            cv2.polylines(img, [pts], True, (20, 20, 20), 3)
+    return img
+
+
+def test_interior_cnc_louver_and_hexagon_families() -> None:
+    sq = _draw_square_cnc_panel(3, 3, frame=True)
+    rnd = _draw_rounded_cnc_panel(3, 3, concentric=False)
+    louver_a = _draw_louver_cnc_panel(6, horizontal=True)
+    louver_b = _draw_louver_cnc_panel(8, horizontal=True)
+    hex_a = _draw_hexagon_cnc_panel(3, 3)
+    hex_b = _draw_hexagon_cnc_panel(4, 4)
+
+    candidates = [
+        IndexedDesignRecord(1, FeatureService.extract_features(sq)),
+        IndexedDesignRecord(2, FeatureService.extract_features(rnd)),
+        IndexedDesignRecord(3, FeatureService.extract_features(louver_a)),
+        IndexedDesignRecord(4, FeatureService.extract_features(louver_b)),
+        IndexedDesignRecord(5, FeatureService.extract_features(hex_a)),
+        IndexedDesignRecord(6, FeatureService.extract_features(hex_b)),
+    ]
+
+    matcher = MatchingService()
+    cfg = MatchingSettingsSchema()
+
+    _, rel_louver, sum_louver, _ = matcher.search_dual(
+        louver_a, candidates, cfg, threshold=90.0, search_mode="both", related_threshold=45.0
+    )
+    assert "Linear" in sum_louver.dominant_pattern
+    assert rel_louver[0].design_id == 4, f"Expected louver_b (#4) first, got {rel_louver}"
+
+    _, rel_hex, sum_hex, _ = matcher.search_dual(
+        hex_a, candidates, cfg, threshold=90.0, search_mode="both", related_threshold=45.0
+    )
+    assert "Hexagon" in sum_hex.dominant_pattern
+    assert rel_hex[0].design_id == 6, f"Expected hex_b (#6) first, got {rel_hex}"
+    assert 0.0 < sum_hex.open_area_percent < 100.0
+    assert sum_hex.privacy_level in {"Open / Airy", "Semi-Private", "Heavy / Privacy"}
+
