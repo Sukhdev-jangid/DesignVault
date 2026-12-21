@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
 import zipfile
@@ -10,7 +12,7 @@ import cv2
 import numpy as np
 import pymupdf
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func
 
 from app.db.models import Design, Favorite, PdfDocument, PdfPage, SearchHistory
@@ -20,9 +22,13 @@ from app.schemas.schemas import (
     BackupCreateRequest,
     BackupRestoreRequest,
     DashboardSummarySchema,
+    DesignDxfExportRequest,
+    DesignDxfPreviewRequest,
     DesignItemSchema,
+    DxfSummarySchema,
     ExportClientSheetRequest,
     FavoriteItemSchema,
+    ImageDxfExportByPathRequest,
     ImportPdfRequest,
     ImportPdfResponse,
     ManualDesignRequest,
@@ -38,6 +44,7 @@ from app.schemas.schemas import (
     SearchResultItemSchema,
     SegmentationSettingsSchema,
 )
+from app.services.dxf_service import DxfResultSummary, DxfService, DxfTraceOptions
 from app.services.feature_service import DesignFeatureBundle, FeatureService
 from app.services.indexing_service import IndexingService
 from app.services.matching_service import IndexedDesignRecord, MatchingService
@@ -336,7 +343,7 @@ def delete_design(request: Request, design_id: int) -> dict[str, bool]:
 
 @router.post("/designs/export-sheet")
 def export_client_sheet(request: Request, payload: ExportClientSheetRequest) -> dict:
-    """Export multiple selected designs as a client presentation PDF or PNG crops ZIP."""
+    """Export selected designs as a client presentation PDF, PNG crops ZIP, or DXF CNC ZIP."""
     svcs = _get_services(request)
     dest = Path(payload.destination_path).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +362,35 @@ def export_client_sheet(request: Request, payload: ExportClientSheetRequest) -> 
     if not ordered:
         raise HTTPException(status_code=404, detail="No matching designs found to export")
 
-    if dest.suffix.lower() == ".zip":
+    fmt = (payload.export_format or "auto").lower()
+    if fmt == "dxf_zip" or (fmt == "auto" and dest.name.lower().endswith(".dxf.zip")):
+        opts = DxfTraceOptions(units=payload.units, target_width=payload.target_width)
+        tmp_zip = svcs.paths.cache_dir / "client_dxf_export.zip.tmp"
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, (d, doc, page) in enumerate(ordered, start=1):
+                src = Path(d.crop_image_path)
+                if not src.exists():
+                    continue
+                img_bgr = cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+                if img_bgr is None:
+                    continue
+                pdf_path = Path(doc.stored_path) if Path(doc.stored_path).exists() else Path(doc.original_path)
+                bbox = json.loads(d.bounding_box or "{}")
+                polylines, sw, sh, vsrc, tused = DxfService.extract_from_pdf_design(
+                    pdf_path, page.page_number, bbox, img_bgr, opts
+                )
+                dxf_doc, _ = DxfService.build_dxf_document(
+                    polylines, sw, sh, opts, vsrc, tused, include_preview=False
+                )
+                sbuf = io.StringIO()
+                dxf_doc.write(sbuf)
+                stem = sanitize_filename(Path(doc.filename).stem)[:50]
+                arcname = f"{idx:02d}_{stem}_p{page.page_number}_d{d.design_number}.dxf"
+                zf.writestr(arcname, sbuf.getvalue().encode("utf-8"))
+        os.replace(tmp_zip, dest)
+        return {"export_path": str(dest), "count": len(ordered), "format": "dxf_zip"}
+
+    if fmt == "png_zip" or dest.suffix.lower() == ".zip":
         tmp_zip = svcs.paths.cache_dir / "client_export.zip.tmp"
         with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for idx, (d, doc, page) in enumerate(ordered, start=1):
@@ -428,6 +463,292 @@ def export_client_sheet(request: Request, payload: ExportClientSheetRequest) -> 
     pdf_doc.close()
     os.replace(tmp_pdf, dest)
     return {"export_path": str(dest), "count": len(ordered), "format": "pdf"}
+
+
+def _summary_to_schema(summary: DxfResultSummary, export_path: str | None = None) -> DxfSummarySchema:
+    return DxfSummarySchema(
+        vector_source=summary.vector_source,
+        path_count=summary.path_count,
+        outer_count=summary.outer_count,
+        cutout_count=summary.cutout_count,
+        open_count=summary.open_count,
+        vertex_count=summary.vertex_count,
+        width_units=summary.width_units,
+        height_units=summary.height_units,
+        units=summary.units,
+        threshold_used=summary.threshold_used,
+        preview_png_data_url=(
+            f"data:image/png;base64,{summary.preview_png_b64}" if summary.preview_png_b64 else None
+        ),
+        export_path=export_path,
+    )
+
+
+def _generate_design_dxf(
+    svcs,
+    design_id: int,
+    opts: DxfTraceOptions,
+    include_preview: bool,
+):
+    with svcs.db.session_scope() as session:
+        row = (
+            session.query(Design, PdfDocument, PdfPage)
+            .join(PdfDocument, Design.pdf_id == PdfDocument.id)
+            .join(PdfPage, Design.page_id == PdfPage.id)
+            .filter(Design.id == design_id)
+            .first()
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="Design not found")
+        d, doc, page = row
+        crop_path = Path(d.crop_image_path)
+        pdf_path = Path(doc.stored_path) if Path(doc.stored_path).exists() else Path(doc.original_path)
+        page_num = page.page_number
+        bbox = json.loads(d.bounding_box or "{}")
+        suggested_name = f"{Path(doc.filename).stem}_p{page_num}_d{d.design_number}.dxf"
+
+    if not crop_path.exists():
+        raise HTTPException(status_code=404, detail="Design crop image missing on disk")
+    crop_bgr = cv2.imdecode(np.fromfile(str(crop_path), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if crop_bgr is None:
+        raise HTTPException(status_code=400, detail="Unable to read design crop image")
+
+    polylines, sw, sh, vsrc, tused = DxfService.extract_from_pdf_design(
+        pdf_path, page_num, bbox, crop_bgr, opts
+    )
+    dxf_doc, summary = DxfService.build_dxf_document(
+        polylines, sw, sh, opts, vsrc, tused, include_preview=include_preview
+    )
+    return dxf_doc, summary, suggested_name
+
+
+@router.post("/dxf/preview-design/{design_id}", response_model=DxfSummarySchema)
+def preview_design_dxf(
+    request: Request, design_id: int, payload: DesignDxfPreviewRequest
+) -> DxfSummarySchema:
+    svcs = _get_services(request)
+    opts = DxfTraceOptions(
+        threshold_mode=payload.threshold_mode,
+        threshold_value=payload.threshold_value,
+        invert=payload.invert,
+        smoothness=payload.smoothness,
+        min_area_px=payload.min_area_px,
+        include_outer_frame=payload.include_outer_frame,
+        units=payload.units,
+        target_width=payload.target_width,
+        force_raster_trace=payload.force_raster_trace,
+        despeckle=payload.despeckle,
+    )
+    _, summary, _ = _generate_design_dxf(svcs, design_id, opts, include_preview=True)
+    return _summary_to_schema(summary)
+
+
+@router.post("/dxf/export-design/{design_id}", response_model=DxfSummarySchema)
+def export_design_dxf(
+    request: Request, design_id: int, payload: DesignDxfExportRequest
+) -> DxfSummarySchema:
+    svcs = _get_services(request)
+    opts = DxfTraceOptions(
+        threshold_mode=payload.threshold_mode,
+        threshold_value=payload.threshold_value,
+        invert=payload.invert,
+        smoothness=payload.smoothness,
+        min_area_px=payload.min_area_px,
+        include_outer_frame=payload.include_outer_frame,
+        units=payload.units,
+        target_width=payload.target_width,
+        force_raster_trace=payload.force_raster_trace,
+        despeckle=payload.despeckle,
+    )
+    dxf_doc, summary, _ = _generate_design_dxf(svcs, design_id, opts, include_preview=False)
+    dest = Path(payload.destination_path).resolve()
+    if dest.suffix.lower() != ".dxf":
+        dest = dest.with_suffix(".dxf")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dxf = svcs.paths.cache_dir / f"design_{design_id}.dxf.tmp"
+    dxf_doc.saveas(str(tmp_dxf))
+    os.replace(tmp_dxf, dest)
+    return _summary_to_schema(summary, export_path=str(dest))
+
+
+@router.post("/dxf/download-design/{design_id}")
+def download_design_dxf(
+    request: Request, design_id: int, payload: DesignDxfPreviewRequest
+):
+    svcs = _get_services(request)
+    opts = DxfTraceOptions(
+        threshold_mode=payload.threshold_mode,
+        threshold_value=payload.threshold_value,
+        invert=payload.invert,
+        smoothness=payload.smoothness,
+        min_area_px=payload.min_area_px,
+        include_outer_frame=payload.include_outer_frame,
+        units=payload.units,
+        target_width=payload.target_width,
+        force_raster_trace=payload.force_raster_trace,
+        despeckle=payload.despeckle,
+    )
+    dxf_doc, _, suggested = _generate_design_dxf(svcs, design_id, opts, include_preview=False)
+    sbuf = io.StringIO()
+    dxf_doc.write(sbuf)
+    safe_name = sanitize_filename(suggested)
+    return Response(
+        content=sbuf.getvalue().encode("utf-8"),
+        media_type="application/dxf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
+
+
+@router.post("/dxf/preview-upload", response_model=DxfSummarySchema)
+async def preview_upload_dxf(
+    file: UploadFile = File(...),
+    threshold_mode: str = Form("auto"),
+    threshold_value: int = Form(128),
+    invert: bool = Form(False),
+    smoothness: float = Form(0.35),
+    min_area_px: int = Form(24),
+    include_outer_frame: bool = Form(True),
+    units: str = Form("mm"),
+    target_width: float = Form(600.0),
+    despeckle: int = Form(1),
+) -> DxfSummarySchema:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise HTTPException(status_code=400, detail="Unsupported or corrupted image file")
+
+    opts = DxfTraceOptions(
+        threshold_mode=threshold_mode,
+        threshold_value=threshold_value,
+        invert=invert,
+        smoothness=smoothness,
+        min_area_px=min_area_px,
+        include_outer_frame=include_outer_frame,
+        units=units,
+        target_width=target_width,
+        despeckle=despeckle,
+    )
+    polylines, sw, sh, thresh_used = DxfService.extract_from_image(img, opts)
+    _, summary = DxfService.build_dxf_document(
+        polylines,
+        sw,
+        sh,
+        opts,
+        vector_source="opencv_contour_trace",
+        threshold_used=thresh_used,
+        include_preview=True,
+    )
+    return _summary_to_schema(summary)
+
+
+@router.post("/dxf/export-upload")
+async def export_upload_dxf(
+    request: Request,
+    file: UploadFile = File(...),
+    destination_path: str | None = Form(None),
+    threshold_mode: str = Form("auto"),
+    threshold_value: int = Form(128),
+    invert: bool = Form(False),
+    smoothness: float = Form(0.35),
+    min_area_px: int = Form(24),
+    include_outer_frame: bool = Form(True),
+    units: str = Form("mm"),
+    target_width: float = Form(600.0),
+    despeckle: int = Form(1),
+):
+    svcs = _get_services(request)
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise HTTPException(status_code=400, detail="Unsupported or corrupted image file")
+
+    opts = DxfTraceOptions(
+        threshold_mode=threshold_mode,
+        threshold_value=threshold_value,
+        invert=invert,
+        smoothness=smoothness,
+        min_area_px=min_area_px,
+        include_outer_frame=include_outer_frame,
+        units=units,
+        target_width=target_width,
+        despeckle=despeckle,
+    )
+    polylines, sw, sh, thresh_used = DxfService.extract_from_image(img, opts)
+    dxf_doc, summary = DxfService.build_dxf_document(
+        polylines,
+        sw,
+        sh,
+        opts,
+        vector_source="opencv_contour_trace",
+        threshold_used=thresh_used,
+        include_preview=False,
+    )
+
+    if destination_path and destination_path.strip():
+        dest = Path(destination_path).resolve()
+        if dest.suffix.lower() != ".dxf":
+            dest = dest.with_suffix(".dxf")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dxf = svcs.paths.cache_dir / "upload_export.dxf.tmp"
+        dxf_doc.saveas(str(tmp_dxf))
+        os.replace(tmp_dxf, dest)
+        return _summary_to_schema(summary, export_path=str(dest))
+
+    sbuf = io.StringIO()
+    dxf_doc.write(sbuf)
+    stem = sanitize_filename(Path(file.filename or "design").stem)
+    return Response(
+        content=sbuf.getvalue().encode("utf-8"),
+        media_type="application/dxf",
+        headers={"Content-Disposition": f'attachment; filename="{stem}.dxf"'},
+    )
+
+
+@router.post("/dxf/export-image-path", response_model=DxfSummarySchema)
+def export_image_path_dxf(
+    request: Request, payload: ImageDxfExportByPathRequest
+) -> DxfSummarySchema:
+    svcs = _get_services(request)
+    src = Path(payload.image_path).resolve()
+    if not src.exists() or not src.is_file():
+        raise HTTPException(status_code=404, detail="Source image file not found")
+    img = cv2.imdecode(np.fromfile(str(src), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise HTTPException(status_code=400, detail="Unable to read image file")
+
+    opts = DxfTraceOptions(
+        threshold_mode=payload.threshold_mode,
+        threshold_value=payload.threshold_value,
+        invert=payload.invert,
+        smoothness=payload.smoothness,
+        min_area_px=payload.min_area_px,
+        include_outer_frame=payload.include_outer_frame,
+        units=payload.units,
+        target_width=payload.target_width,
+        despeckle=payload.despeckle,
+    )
+    polylines, sw, sh, thresh_used = DxfService.extract_from_image(img, opts)
+    dxf_doc, summary = DxfService.build_dxf_document(
+        polylines,
+        sw,
+        sh,
+        opts,
+        vector_source="opencv_contour_trace",
+        threshold_used=thresh_used,
+        include_preview=False,
+    )
+    dest = Path(payload.destination_path).resolve()
+    if dest.suffix.lower() != ".dxf":
+        dest = dest.with_suffix(".dxf")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dxf = svcs.paths.cache_dir / "path_export.dxf.tmp"
+    dxf_doc.saveas(str(tmp_dxf))
+    os.replace(tmp_dxf, dest)
+    return _summary_to_schema(summary, export_path=str(dest))
 
 
 @router.post("/pages/{page_id}/resegment")

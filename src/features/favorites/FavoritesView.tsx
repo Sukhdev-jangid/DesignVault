@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, FileText, Heart, Trash2 } from 'lucide-react';
+import { Download, FileCode2, FileText, Heart, Trash2 } from 'lucide-react';
 import { DesignPreviewModal } from '@/components/designs/DesignPreviewModal';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { CardGridSkeleton } from '@/components/ui/Skeleton';
 import { useApp } from '@/store/AppContext';
 import type { DesignItem, FavoriteItem } from '@/types/api';
+import { exportDesignAsDxf } from '@/utils/dxfExportHelper';
 import { formatDateTime } from '@/utils/format';
 
 export const FavoritesView: React.FC = () => {
@@ -148,6 +149,16 @@ export const FavoritesView: React.FC = () => {
                   Open PDF
                 </Button>
                 <div className="flex items-center gap-1">
+                  {api ? (
+                    <button
+                      type="button"
+                      onClick={() => void exportDesignAsDxf(api, design, pushToast)}
+                      className="p-1.5 rounded-md text-accent hover:bg-accent-soft"
+                      title="Export CNC .DXF"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => void handleExport(design)}

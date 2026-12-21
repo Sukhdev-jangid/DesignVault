@@ -10,6 +10,7 @@ import React, {
 import { DesignVaultApiClient } from '@/api/client';
 import type {
   AppSettings,
+  DesignItem,
   NavigationView,
   PdfViewerTarget,
   QueueStatus,
@@ -43,6 +44,9 @@ interface AppContextValue {
   searchTriggerCounter: number;
   pendingSearchImagePath: string | null;
   setPendingSearchImagePath: (path: string | null) => void;
+  pendingDxfDesign: DesignItem | null;
+  openInDxfStudio: (design: DesignItem) => void;
+  clearPendingDxfDesign: () => void;
   libraryRefreshKey: number;
   bumpLibraryRefresh: () => void;
 }
@@ -65,6 +69,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [pendingSearchImagePath, setPendingSearchImagePath] = useState<string | null>(null);
   const [searchTriggerCounter, setSearchTriggerCounter] = useState(0);
+  const [pendingDxfDesign, setPendingDxfDesign] = useState<DesignItem | null>(null);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
   const prevRunningRef = useRef(false);
 
@@ -227,6 +232,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setViewerTarget(null);
   }, []);
 
+  const openInDxfStudio = useCallback((design: DesignItem) => {
+    setPendingDxfDesign(design);
+    setActiveView('dxf');
+  }, []);
+
+  const clearPendingDxfDesign = useCallback(() => {
+    setPendingDxfDesign(null);
+  }, []);
+
   const value = useMemo<AppContextValue>(
     () => ({
       ready,
@@ -258,6 +272,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingSearchImagePath(p);
         if (p) setSearchTriggerCounter((c) => c + 1);
       },
+      pendingDxfDesign,
+      openInDxfStudio,
+      clearPendingDxfDesign,
       libraryRefreshKey,
       bumpLibraryRefresh,
     }),
@@ -285,6 +302,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       switchStorageDirectory,
       searchTriggerCounter,
       pendingSearchImagePath,
+      pendingDxfDesign,
+      openInDxfStudio,
+      clearPendingDxfDesign,
       libraryRefreshKey,
       bumpLibraryRefresh,
     ],

@@ -145,18 +145,44 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     'dv:select-client-export-destination',
+    async (_event, defaultFilename?: string, mode?: 'client' | 'dxf_zip') => {
+      const safeName = (
+        defaultFilename ||
+        (mode === 'dxf_zip'
+          ? 'DesignVault-CNC-DXF-Pack.zip'
+          : 'DesignVault-Client-Selection.pdf')
+      ).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const filters =
+        mode === 'dxf_zip'
+          ? [{ name: 'CNC DXF Bundle (ZIP)', extensions: ['zip'] }]
+          : [
+              { name: 'Client Presentation PDF', extensions: ['pdf'] },
+              { name: 'PNG Design Crops Archive', extensions: ['zip'] },
+            ];
+      const res = await showSaveDialogSafe(getWindow(), {
+        title:
+          mode === 'dxf_zip'
+            ? 'Export Selected Designs as DXF Archive'
+            : 'Export Client Design Sheet or ZIP',
+        defaultPath: safeName,
+        filters,
+      });
+      if (res.canceled || !res.filePath) return null;
+      return path.resolve(res.filePath);
+    },
+  );
+
+  ipcMain.handle(
+    'dv:select-dxf-destination',
     async (_event, defaultFilename?: string) => {
-      const safeName = (defaultFilename || 'DesignVault-Client-Selection.pdf').replace(
+      const safeName = (defaultFilename || 'design-cnc.dxf').replace(
         /[^a-zA-Z0-9._-]/g,
         '_',
       );
       const res = await showSaveDialogSafe(getWindow(), {
-        title: 'Export Client Design Sheet or ZIP',
+        title: 'Save CNC Vector Drawing (.DXF)',
         defaultPath: safeName,
-        filters: [
-          { name: 'Client Presentation PDF', extensions: ['pdf'] },
-          { name: 'PNG Design Crops Archive', extensions: ['zip'] },
-        ],
+        filters: [{ name: 'AutoCAD DXF Drawing', extensions: ['dxf'] }],
       });
       if (res.canceled || !res.filePath) return null;
       return path.resolve(res.filePath);

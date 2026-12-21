@@ -7,6 +7,7 @@ import { PdfViewerModal } from '@/components/pdf/PdfViewerModal';
 import { Card } from '@/components/ui/Card';
 import { DashboardView } from '@/features/dashboard/DashboardView';
 import { AllDesignsView } from '@/features/designs/AllDesignsView';
+import { DxfConverterView } from '@/features/dxf/DxfConverterView';
 import { FavoritesView } from '@/features/favorites/FavoritesView';
 import { SearchHistoryView } from '@/features/history/SearchHistoryView';
 import { PdfLibraryView } from '@/features/library/PdfLibraryView';
@@ -78,6 +79,8 @@ const AppShell: React.FC = () => {
         return <PdfLibraryView />;
       case 'search':
         return <ImageSearchView />;
+      case 'dxf':
+        return <DxfConverterView />;
       case 'designs':
         return <AllDesignsView />;
       case 'favorites':

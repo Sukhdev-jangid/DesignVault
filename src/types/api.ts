@@ -2,6 +2,7 @@ export type NavigationView =
   | 'dashboard'
   | 'library'
   | 'search'
+  | 'dxf'
   | 'designs'
   | 'favorites'
   | 'history'
@@ -240,6 +241,34 @@ export interface PdfViewerTarget {
   highlightDesignId?: number;
   highlightBox?: BoundingBox;
   searchMatches?: SearchResultItem[];
+}
+
+export interface DxfTraceOptions {
+  threshold_mode?: 'auto' | 'adaptive' | 'manual';
+  threshold_value?: number;
+  invert?: boolean;
+  smoothness?: number;
+  min_area_px?: number;
+  include_outer_frame?: boolean;
+  units?: 'mm' | 'inch';
+  target_width?: number;
+  force_raster_trace?: boolean;
+  despeckle?: number;
+}
+
+export interface DxfSummary {
+  vector_source: 'pdf_native_vectors' | 'opencv_contour_trace' | string;
+  path_count: number;
+  outer_count: number;
+  cutout_count: number;
+  open_count: number;
+  vertex_count: number;
+  width_units: number;
+  height_units: number;
+  units: 'mm' | 'inch' | string;
+  threshold_used: number;
+  preview_png_data_url?: string | null;
+  export_path?: string | null;
 }
 
 export interface ToastMessage {

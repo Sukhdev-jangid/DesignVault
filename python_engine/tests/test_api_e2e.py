@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import time
+import io
+import zipfile
 from pathlib import Path
 
 import cv2
+import ezdxf
 from fastapi.testclient import TestClient
 
 from app.config import EngineConfig
@@ -157,6 +160,73 @@ def test_full_api_workflow_import_search_manual_crop_and_backup(tmp_path: Path) 
         assert exp_zip.status_code == 200
         assert exp_zip.json()["format"] == "zip"
         assert client_zip.exists() and client_zip.stat().st_size > 1000
+
+        # 8c. DXF Export (single matched design, bulk dxf_zip, and raw PNG upload converter)
+        dxf_prev = client.post(
+            f"/api/dxf/preview-design/{target_design['id']}",
+            json={"units": "mm", "target_width": 1220.0},
+            headers=headers,
+        )
+        assert dxf_prev.status_code == 200
+        dprev_json = dxf_prev.json()
+        assert dprev_json["path_count"] >= 1
+        assert dprev_json["preview_png_data_url"].startswith("data:image/png;base64,")
+
+        exported_dxf = tmp_path / "matched_design.dxf"
+        dxf_exp = client.post(
+            f"/api/dxf/export-design/{target_design['id']}",
+            json={
+                "destination_path": str(exported_dxf),
+                "units": "mm",
+                "target_width": 1220.0,
+            },
+            headers=headers,
+        )
+        assert dxf_exp.status_code == 200
+        assert exported_dxf.exists()
+        parsed_dxf = ezdxf.readfile(str(exported_dxf))
+        assert len(list(parsed_dxf.modelspace().query("LWPOLYLINE"))) >= 1
+
+        dxf_zip = tmp_path / "cnc_batch_dxf.zip"
+        exp_dxf_zip = client.post(
+            "/api/designs/export-sheet",
+            json={
+                "design_ids": selected_ids,
+                "destination_path": str(dxf_zip),
+                "export_format": "dxf_zip",
+                "units": "mm",
+                "target_width": 1220.0,
+            },
+            headers=headers,
+        )
+        assert exp_dxf_zip.status_code == 200
+        assert exp_dxf_zip.json()["format"] == "dxf_zip"
+        with zipfile.ZipFile(dxf_zip, "r") as zf:
+            names = zf.namelist()
+            assert len(names) == len(selected_ids)
+            assert all(n.endswith(".dxf") for n in names)
+
+        # Standalone PNG -> DXF preview & download endpoints
+        img_bytes = Path(target_design["crop_image_path"]).read_bytes()
+        up_prev = client.post(
+            "/api/dxf/preview-upload",
+            files={"file": ("query.png", img_bytes, "image/png")},
+            data={"units": "mm", "target_width": "600", "smoothness": "0.3"},
+            headers=headers,
+        )
+        assert up_prev.status_code == 200
+        assert up_prev.json()["path_count"] >= 1
+
+        up_dl = client.post(
+            "/api/dxf/export-upload",
+            files={"file": ("query.png", img_bytes, "image/png")},
+            data={"units": "mm", "target_width": "600"},
+            headers=headers,
+        )
+        assert up_dl.status_code == 200
+        assert "application/dxf" in up_dl.headers.get("content-type", "")
+        parsed_stream_dxf = ezdxf.read(io.StringIO(up_dl.content.decode("utf-8")))
+        assert len(list(parsed_stream_dxf.modelspace().query("LWPOLYLINE"))) >= 1
 
         # 9. Backup archive & restore verification
         backup_zip = tmp_path / "vault_backup.zip"

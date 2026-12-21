@@ -46,7 +46,8 @@ echo "Installing Windows x64 wheels into bundled embeddable Python..."
   "pymupdf>=1.24.10,<2.0" \
   "opencv-python-headless>=4.10.0,<4.12" \
   "numpy>=1.26.4,<2.0" \
-  "pillow>=11.0.0"
+  "pillow>=11.0.0" \
+  "ezdxf>=1.3.0"
 
 cp -a "$PY_SRC/main.py" "$OUT_DIR/app_root/"
 cp -a "$PY_SRC/app" "$OUT_DIR/app_root/"

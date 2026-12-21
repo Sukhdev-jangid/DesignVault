@@ -6,6 +6,7 @@ import {
   ClipboardPaste,
   Download,
   ExternalLink,
+  FileCode2,
   FileDown,
   FileText,
   FolderOpen,
@@ -32,6 +33,7 @@ import type {
   SearchResponse,
   SearchResultItem,
 } from '@/types/api';
+import { exportDesignAsDxf } from '@/utils/dxfExportHelper';
 import { formatDurationMs } from '@/utils/format';
 
 type PreviewSelection =
@@ -358,6 +360,46 @@ export const ImageSearchView: React.FC = () => {
     );
   };
 
+  const handleExportDxfPack = async () => {
+    if (!api || selectedForClient.length === 0) return;
+    if (!window.designVault) {
+      pushToast({
+        type: 'info',
+        title: 'Desktop Export Required',
+        description: 'Run inside DesignVault desktop to pick export destination.',
+      });
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const dest = await window.designVault.selectClientExportDestination(
+      `DesignVault-CNC-DXF-${stamp}.zip`,
+      'dxf_zip',
+    );
+    if (!dest) return;
+    setExportingClientPack(true);
+    try {
+      const res = await api.exportClientSheet(
+        selectedForClient,
+        dest,
+        'DesignVault — CNC DXF Pack',
+        'dxf_zip',
+      );
+      pushToast({
+        type: 'success',
+        title: `Exported ${res.count} CNC .DXF Files (ZIP)`,
+        description: res.export_path,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'DXF Pack Export Failed',
+        description: err instanceof Error ? err.message : 'Unable to export DXF pack',
+      });
+    } finally {
+      setExportingClientPack(false);
+    }
+  };
+
   const handleExportClientPack = async () => {
     if (!api || selectedForClient.length === 0) return;
     if (!window.designVault) {
@@ -455,6 +497,17 @@ export const ImageSearchView: React.FC = () => {
             className={`w-4 h-4 ${design.is_favorite ? 'fill-red-500 text-red-500' : ''}`}
           />
         </button>
+        {api ? (
+          <button
+            type="button"
+            onClick={() => void exportDesignAsDxf(api, design, pushToast)}
+            className="h-7 px-1.5 rounded-md border border-line bg-surface-panel text-[11px] font-semibold text-accent-ink hover:bg-accent-soft transition-colors inline-flex items-center gap-1"
+            title="Export design as CNC .DXF vector file"
+          >
+            <FileCode2 className="w-3 h-3 text-accent" />
+            <span>DXF</span>
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => void handleExportCrop(design)}
@@ -836,6 +889,15 @@ export const ImageSearchView: React.FC = () => {
                   onClick={() => void handleExportClientPack()}
                 >
                   Export {selectedForClient.length} Selected for Client (PDF/ZIP)
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<FileCode2 className="w-3.5 h-3.5" />}
+                  loading={exportingClientPack}
+                  onClick={() => void handleExportDxfPack()}
+                >
+                  Export CNC .DXF Pack (ZIP)
                 </Button>
                 <Button
                   variant="ghost"

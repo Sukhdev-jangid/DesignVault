@@ -93,6 +93,9 @@ class ExportClientSheetRequest(BaseModel):
     design_ids: list[int] = Field(..., min_length=1, max_length=100)
     destination_path: str
     title: str = "DesignVault — Client CNC Selection"
+    export_format: str = "auto"  # "auto" | "pdf" | "png_zip" | "dxf_zip"
+    units: str = "mm"
+    target_width: float = Field(default=600.0, gt=1.0, le=100000.0)
 
 
 class RelatedStyleBreakdownSchema(BaseModel):
@@ -275,3 +278,59 @@ class GenericDictResponse(BaseModel):
     model_config = {"extra": "allow"}
     status: str = "ok"
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class DxfSummarySchema(BaseModel):
+    vector_source: str
+    path_count: int
+    outer_count: int
+    cutout_count: int
+    open_count: int
+    vertex_count: int
+    width_units: float
+    height_units: float
+    units: str
+    threshold_used: int
+    preview_png_data_url: str | None = None
+    export_path: str | None = None
+
+
+class DesignDxfPreviewRequest(BaseModel):
+    threshold_mode: str = "auto"
+    threshold_value: int = Field(default=128, ge=1, le=254)
+    invert: bool = False
+    smoothness: float = Field(default=0.35, ge=0.0, le=1.0)
+    min_area_px: int = Field(default=24, ge=4, le=5000)
+    include_outer_frame: bool = True
+    units: str = "mm"
+    target_width: float = Field(default=600.0, gt=1.0, le=100000.0)
+    force_raster_trace: bool = False
+    despeckle: int = Field(default=1, ge=0, le=3)
+
+
+class DesignDxfExportRequest(BaseModel):
+    destination_path: str
+    threshold_mode: str = "auto"
+    threshold_value: int = Field(default=128, ge=1, le=254)
+    invert: bool = False
+    smoothness: float = Field(default=0.35, ge=0.0, le=1.0)
+    min_area_px: int = Field(default=24, ge=4, le=5000)
+    include_outer_frame: bool = True
+    units: str = "mm"
+    target_width: float = Field(default=600.0, gt=1.0, le=100000.0)
+    force_raster_trace: bool = False
+    despeckle: int = Field(default=1, ge=0, le=3)
+
+
+class ImageDxfExportByPathRequest(BaseModel):
+    image_path: str
+    destination_path: str
+    threshold_mode: str = "auto"
+    threshold_value: int = Field(default=128, ge=1, le=254)
+    invert: bool = False
+    smoothness: float = Field(default=0.35, ge=0.0, le=1.0)
+    min_area_px: int = Field(default=24, ge=4, le=5000)
+    include_outer_frame: bool = True
+    units: str = "mm"
+    target_width: float = Field(default=600.0, gt=1.0, le=100000.0)
+    despeckle: int = Field(default=1, ge=0, le=3)

@@ -3,6 +3,8 @@ import type {
   BoundingBox,
   DashboardSummary,
   DesignItem,
+  DxfSummary,
+  DxfTraceOptions,
   FavoriteItem,
   ImportPdfResult,
   PdfDocument,
@@ -311,6 +313,9 @@ export class DesignVaultApiClient {
     designIds: number[],
     destinationPath: string,
     title = 'DesignVault — Client CNC Selection',
+    exportFormat: 'auto' | 'pdf' | 'png_zip' | 'dxf_zip' = 'auto',
+    dxfUnits: 'mm' | 'inch' = 'mm',
+    dxfTargetWidth = 600.0,
   ): Promise<{ export_path: string; count: number; format: string }> {
     return this.request('/api/designs/export-sheet', {
       method: 'POST',
@@ -318,7 +323,96 @@ export class DesignVaultApiClient {
         design_ids: designIds,
         destination_path: destinationPath,
         title,
+        export_format: exportFormat,
+        units: dxfUnits,
+        target_width: dxfTargetWidth,
       }),
     });
+  }
+
+  public previewDesignDxf(designId: number, options?: DxfTraceOptions): Promise<DxfSummary> {
+    return this.request(`/api/dxf/preview-design/${designId}`, {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    });
+  }
+
+  public exportDesignDxf(
+    designId: number,
+    destinationPath: string,
+    options?: DxfTraceOptions,
+  ): Promise<DxfSummary> {
+    return this.request(`/api/dxf/export-design/${designId}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        destination_path: destinationPath,
+        ...(options ?? {}),
+      }),
+    });
+  }
+
+  public async downloadDesignDxfBlob(
+    designId: number,
+    options?: DxfTraceOptions,
+  ): Promise<Blob> {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (this.token) headers.set('X-DesignVault-Token', this.token);
+    const res = await fetch(`${this.baseUrl}/api/dxf/download-design/${designId}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(options ?? {}),
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `DXF download failed (${res.status})`);
+    }
+    return res.blob();
+  }
+
+  private buildUploadDxfForm(file: File, options?: DxfTraceOptions, destinationPath?: string): FormData {
+    const form = new FormData();
+    form.append('file', file);
+    if (destinationPath) form.append('destination_path', destinationPath);
+    if (options?.threshold_mode !== undefined) form.append('threshold_mode', options.threshold_mode);
+    if (options?.threshold_value !== undefined) form.append('threshold_value', String(options.threshold_value));
+    if (options?.invert !== undefined) form.append('invert', String(options.invert));
+    if (options?.smoothness !== undefined) form.append('smoothness', String(options.smoothness));
+    if (options?.min_area_px !== undefined) form.append('min_area_px', String(options.min_area_px));
+    if (options?.include_outer_frame !== undefined) form.append('include_outer_frame', String(options.include_outer_frame));
+    if (options?.units !== undefined) form.append('units', options.units);
+    if (options?.target_width !== undefined) form.append('target_width', String(options.target_width));
+    if (options?.despeckle !== undefined) form.append('despeckle', String(options.despeckle));
+    return form;
+  }
+
+  public previewUploadDxf(file: File, options?: DxfTraceOptions): Promise<DxfSummary> {
+    return this.request('/api/dxf/preview-upload', {
+      method: 'POST',
+      body: this.buildUploadDxfForm(file, options),
+    });
+  }
+
+  public exportUploadDxfToPath(
+    file: File,
+    destinationPath: string,
+    options?: DxfTraceOptions,
+  ): Promise<DxfSummary> {
+    return this.request('/api/dxf/export-upload', {
+      method: 'POST',
+      body: this.buildUploadDxfForm(file, options, destinationPath),
+    });
+  }
+
+  public async downloadUploadDxfBlob(file: File, options?: DxfTraceOptions): Promise<Blob> {
+    const headers = new Headers();
+    if (this.token) headers.set('X-DesignVault-Token', this.token);
+    const res = await fetch(`${this.baseUrl}/api/dxf/export-upload`, {
+      method: 'POST',
+      headers,
+      body: this.buildUploadDxfForm(file, options),
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `DXF conversion failed (${res.status})`);
+    }
+    return res.blob();
   }
 }

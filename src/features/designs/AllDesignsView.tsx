@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Crop,
   Download,
+  FileCode2,
   FileText,
   Grid2x2,
   Heart,
@@ -15,6 +16,7 @@ import { CardGridSkeleton } from '@/components/ui/Skeleton';
 import { RegionEditorModal } from '@/features/designs/RegionEditorModal';
 import { useApp } from '@/store/AppContext';
 import type { DesignItem, PdfDocument, PdfPage } from '@/types/api';
+import { exportDesignAsDxf } from '@/utils/dxfExportHelper';
 
 export const AllDesignsView: React.FC = () => {
   const { api, pushToast, openPdfViewer, libraryRefreshKey, setActiveView } = useApp();
@@ -249,6 +251,16 @@ export const AllDesignsView: React.FC = () => {
                   >
                     <Crop className="w-3.5 h-3.5" />
                   </button>
+                  {api ? (
+                    <button
+                      type="button"
+                      onClick={() => void exportDesignAsDxf(api, design, pushToast)}
+                      className="p-1.5 rounded-md text-accent hover:bg-accent-soft transition-colors"
+                      title="Export CNC .DXF"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => void handleExport(design)}

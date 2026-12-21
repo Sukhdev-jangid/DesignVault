@@ -23,6 +23,10 @@ const VIEW_META: Record<NavigationView, { title: string; subtitle: string }> = {
     title: 'Visual Image Search',
     subtitle: 'Find matching catalog designs offline using OpenCV feature & shape matching',
   },
+  dxf: {
+    title: 'CNC DXF Studio',
+    subtitle: 'Convert PNG/JPG artwork or catalog designs into AutoCAD .DXF CNC vector files',
+  },
   designs: {
     title: 'All Designs',
     subtitle: 'Browse extracted design crops and refine page region boundaries',

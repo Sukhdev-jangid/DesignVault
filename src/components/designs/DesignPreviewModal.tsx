@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   Download,
   ExternalLink,
+  FileCode2,
   FileText,
   FolderOpen,
   Heart,
   Layers,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -16,6 +18,7 @@ import type {
   DesignItem,
   RelatedStyleBreakdown,
 } from '@/types/api';
+import { exportDesignAsDxf } from '@/utils/dxfExportHelper';
 
 interface DesignPreviewModalProps {
   design: DesignItem | null;
@@ -47,7 +50,7 @@ export const DesignPreviewModal: React.FC<DesignPreviewModalProps> = ({
   onOpenInPdf,
   onSelectDesign,
 }) => {
-  const { api, pushToast } = useApp();
+  const { api, pushToast, openInDxfStudio } = useApp();
   const [samePageDesigns, setSamePageDesigns] = useState<DesignItem[]>([]);
   const [loadingPageDesigns, setLoadingPageDesigns] = useState(false);
   const [showSamePage, setShowSamePage] = useState(false);
@@ -304,6 +307,27 @@ export const DesignPreviewModal: React.FC<DesignPreviewModalProps> = ({
             >
               Export Crop
             </Button>
+            {api ? (
+              <>
+                <Button
+                  variant="secondary"
+                  icon={<FileCode2 className="w-4 h-4" />}
+                  onClick={() => void exportDesignAsDxf(api, design, pushToast)}
+                >
+                  Export .DXF
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon={<SlidersHorizontal className="w-4 h-4" />}
+                  onClick={() => {
+                    onClose();
+                    openInDxfStudio(design);
+                  }}
+                >
+                  DXF Studio
+                </Button>
+              </>
+            ) : null}
             <Button
               variant="secondary"
               icon={<ExternalLink className="w-4 h-4" />}
